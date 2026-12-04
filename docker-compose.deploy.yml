@@ -3,6 +3,7 @@ services:
     image: sast/sast-goprint:current
     environment:
       GOPRINT_MANUAL_DUPLEX_STATE_DIR: /var/lib/goprint/manual-duplex
+      GOPRINT_DEVICE_STATE_DIR: /var/lib/goprint/device-api
     volumes:
       - goprint-state:/var/lib/goprint
 

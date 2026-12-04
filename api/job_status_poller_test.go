@@ -90,7 +90,7 @@ func TestJobPollerCompletesOrphanPendingJobWhenCUPSReturnsNotFound(t *testing.T)
 	}
 
 	tracker := &pendingJobTracker{
-		jobs:  make(map[string]*trackedJob),
+		jobs:  make(map[trackedJobKey]*trackedJob),
 		store: store,
 		cfg:   cfg,
 	}

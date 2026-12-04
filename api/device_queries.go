@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 
+	"goprint/config"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -43,8 +45,10 @@ func registerDevicePrinterRoutes(g *gin.RouterGroup) {
 		status := make(chan devicePrinterStatus, 1)
 		go func() { status <- readDevicePrinterStatus(ctx, id) }()
 		queue := readDeviceQueue(ctx, id, 0)
+		duplex := deviceDuplexSummaries([]config.DevicePrinter{{ID: id}})[id]
 		c.JSON(http.StatusOK, gin.H{
 			"printer_id": id, "observed_at": time.Now().UTC(), "status": <-status, "queue": queue,
+			"duplex": duplex,
 		})
 	})
 	g.GET("/queue", func(c *gin.Context) {

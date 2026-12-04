@@ -778,23 +778,9 @@ func SubmitPrintJob(c *gin.Context) {
 		}
 
 		releasePreparation()
-		initialJobID, err := submitToPrinter(c.Request.Context(), cupsClient, printerName, firstPassToSubmit, cups.PrintOptions{Copies: 1})
+		initialJobID, token, expiresAt, err := submitManualDuplex(c.Request.Context(), cupsClient, printerName, printerID, firstPassToSubmit, secondPassToStore, file.Filename, "", printPageCount*copies)
 		if err != nil {
-			c.JSON(http.StatusServiceUnavailable, gin.H{
-				"error":      "failed to submit first pass for manual duplex",
-				"printer_id": printerID,
-				"details":    err.Error(),
-			})
-			return
-		}
-
-		token, expiresAt, err := saveManualDuplexPending(initialJobID, printerID, secondPassToStore, 1, "", printPageCount*copies)
-		if err != nil {
-			_ = os.Remove(secondPassToStore)
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"error":   "failed to create manual duplex hook",
-				"details": err.Error(),
-			})
+			respondManualDuplexSubmitError(c, printerID, err)
 			return
 		}
 
@@ -868,7 +854,7 @@ func SubmitPrintJob(c *gin.Context) {
 		defer os.Remove(finalPrintPath)
 	}
 
-	printOpts := cups.PrintOptions{Copies: 1, Collate: collate}
+	printOpts := cups.PrintOptions{Copies: 1, Collate: collate, Title: printJobTitle(file.Filename)}
 	if duplexMode == "auto" {
 		autoSides, sideErr := chooseAutoDuplexSides(finalPrintPath)
 		if sideErr != nil {
@@ -1037,7 +1023,7 @@ func ContinueManualDuplexPrint(c *gin.Context) {
 
 	submitCtx, cancel := context.WithDeadline(c.Request.Context(), pending.ExpiresAt)
 	defer cancel()
-	jobID, err := submitToPrinter(submitCtx, cupsClient, printerName, pending.RemainingFilePath, cups.PrintOptions{Copies: pending.Copies})
+	jobID, err := submitManualDuplexSecond(submitCtx, token, pending, cupsClient, printerName)
 	if err != nil {
 		releaseManualDuplexPending(token)
 		c.JSON(http.StatusServiceUnavailable, gin.H{
@@ -1046,9 +1032,6 @@ func ContinueManualDuplexPrint(c *gin.Context) {
 		})
 		return
 	}
-
-	_ = os.Remove(pending.RemainingFilePath)
-	deleteManualDuplexPending(token)
 
 	c.JSON(http.StatusCreated, gin.H{
 		"job_id":  jobID,
@@ -1114,7 +1097,7 @@ func ExtendManualDuplexPrint(c *gin.Context) {
 
 func CancelManualDuplexPrint(c *gin.Context) {
 	token := c.Param("token")
-	pending, ok := claimManualDuplexPending(token)
+	pending, ok := claimManualDuplexAction(token, true)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{
 			"error": "manual duplex hook not found, already used, or already processing",
@@ -1129,12 +1112,14 @@ func CancelManualDuplexPrint(c *gin.Context) {
 		return
 	}
 
-	if tracker := initJobStatusPoller(cfg); tracker != nil && pending.JobID != "" {
-		tracker.RemovePendingJob(pending.JobID)
+	if err := cancelManualDuplexClaim(token, pending); err != nil {
+		releaseManualDuplexPending(token)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not persist cancellation"})
+		return
 	}
-
-	_ = os.Remove(pending.RemainingFilePath)
-	deleteManualDuplexPending(token)
+	if tracker := initJobStatusPoller(cfg); tracker != nil && pending.JobID != "" {
+		tracker.RemovePendingJob(pending.PrinterID, pending.JobID)
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"printer":   pending.PrinterID,
