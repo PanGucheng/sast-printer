@@ -153,6 +153,17 @@ bot:
   # 卡片交互超时时间（Go duration 格式）
   card_timeout: 10m
 
+# 打印屏终端。上线时填入两个 printers[].id，按开机默认选项排序。
+device_api:
+  enabled: false
+  device_id: "sast-terminal"
+  key_sha256: ""
+  printers:
+    - id: "printer-1"
+      label: "一号打印机"
+    - id: "printer-2"
+      label: "二号打印机"
+
 # 按文件扩展名的默认打印参数（不带点）
 file_type_defaults:
   pdf:

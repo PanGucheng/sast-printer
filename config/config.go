@@ -23,6 +23,7 @@ type Config struct {
 	OfficeConversion OfficeConversionConfig     `yaml:"office_conversion"`
 	Printers         []PrinterConfig            `yaml:"printers"`
 	Bot              BotConfig                  `yaml:"bot"`
+	DeviceAPI        DeviceAPIConfig            `yaml:"device_api"`
 	FileTypeDefaults map[string]FileTypeDefault `yaml:"file_type_defaults"`
 }
 
@@ -317,6 +318,9 @@ func applyDefaults(cfg *Config) {
 }
 
 func validateConfig(cfg *Config) error {
+	if err := cfg.validateDeviceAPI(); err != nil {
+		return err
+	}
 	if cfg.Server.RateLimitQPS < 1 {
 		return fmt.Errorf("server.rate_limit_qps must be positive")
 	}
