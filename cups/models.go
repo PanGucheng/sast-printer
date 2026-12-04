@@ -2,12 +2,14 @@ package cups
 
 // Printer 表示一台打印机
 type Printer struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Status      string `json:"status"` // idle, processing, stopped
-	Model       string `json:"model"`
-	Location    string `json:"location"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Description   string   `json:"description"`
+	Status        string   `json:"status"` // idle, processing, stopped
+	Model         string   `json:"model"`
+	Location      string   `json:"location"`
+	AcceptingJobs *bool    `json:"-"`
+	StateReasons  []string `json:"-"`
 }
 
 // PrintJob 表示一个打印任务
@@ -25,6 +27,7 @@ type PrintJob struct {
 
 // PrintOptions 打印选项
 type PrintOptions struct {
+	Title       string `json:"-"`
 	Copies      int    `json:"copies"`
 	Sides       string `json:"sides"`       // one-sided, two-sided-long-edge, two-sided-short-edge
 	ColorModel  string `json:"color_model"` // Color, Gray
