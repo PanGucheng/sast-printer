@@ -54,7 +54,8 @@ office_converter/__pycache__/
 office_converter/assets/
 
 # Documentation and notes (not for version control)
-docs/
+docs/*
+!docs/device-api.md
 INSTALL-*.md
 *-troubleshooting.md
 *-fix-summary.md

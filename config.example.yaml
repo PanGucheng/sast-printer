@@ -163,6 +163,7 @@ device_api:
       label: "一号打印机"
     - id: "printer-2"
       label: "二号打印机"
+  report_chat_id: ""
 
 # 按文件扩展名的默认打印参数（不带点）
 file_type_defaults:
