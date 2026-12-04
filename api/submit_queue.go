@@ -42,17 +42,30 @@ func acquirePreviewQueue(ctx context.Context) (func(), error) {
 }
 
 func submitToPrinter(ctx context.Context, client *cups.CupsClient, printer string, path string, opts cups.PrintOptions) (string, error) {
-	key := net.JoinHostPort(strings.ToLower(client.Host), strconv.Itoa(client.Port)) + "/" + strings.ToLower(printer)
+	job, _, err := submitToPrinterDetailed(ctx, client, printer, path, opts)
+	return job, err
+}
+
+func printerSubmitKey(client *cups.CupsClient, printer string) string {
+	return net.JoinHostPort(strings.ToLower(client.Host), strconv.Itoa(client.Port)) + "/" + strings.ToLower(printer)
+}
+
+func submitToPrinterDetailed(ctx context.Context, client *cups.CupsClient, printer, path string, opts cups.PrintOptions) (string, bool, error) {
+	key := printerSubmitKey(client, printer)
 	queue, ok := printerSubmitQueues.Load(key)
 	if !ok {
 		queue, _ = printerSubmitQueues.LoadOrStore(key, submitqueue.New())
 	}
 	release, err := acquireQueue(ctx, queue.(submitqueue.Queue))
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer release()
 
 	// Once submission starts, retain the CUPS response even if the browser disconnects.
-	return client.SubmitJob(printer, path, opts)
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	job, err := client.SubmitJob(printer, path, opts)
+	return job, true, err
 }

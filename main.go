@@ -67,6 +67,16 @@ func main() {
 		log.Fatalf("Failed to load config %s: %v", configPath, err)
 	}
 	api.SetConfig(cfg)
+	if len(os.Args) > 2 {
+		if len(os.Args) != 5 || os.Args[2] != "resolve-device-duplex" {
+			log.Fatal("Usage: goprint [config.yaml [resolve-device-duplex PRINTER_ID DUPLEX_ID]]")
+		}
+		if err := api.ResolveDeviceDuplex(os.Args[3], os.Args[4]); err != nil {
+			log.Fatalf("Resolve manual duplex: %v", err)
+		}
+		log.Printf("Released reviewed manual duplex job %s on %s", os.Args[4], os.Args[3])
+		return
+	}
 
 	if err := api.InitTempDir(); err != nil {
 		log.Printf("Warning: failed to initialize temp directory: %v", err)
@@ -74,6 +84,9 @@ func main() {
 	api.InitOfficeCacheCleaner(cfg)
 	if err := api.InitManualDuplexCleaner(rootCtx); err != nil {
 		log.Fatalf("Failed to initialize manual duplex state: %v", err)
+	}
+	if err := api.InitDeviceDuplex(rootCtx); err != nil {
+		log.Fatalf("Failed to recover manual duplex state: %v", err)
 	}
 
 	if _, err := maybeStartOfficeConverter(rootCtx, cfg); err != nil {

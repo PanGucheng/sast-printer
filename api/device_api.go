@@ -35,10 +35,20 @@ func registerDeviceRoutes(router *gin.Engine, cfg *config.Config) {
 		c.Next()
 	})
 	g.GET("/printers", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"default_printer_id": d.Printers[0].ID, "printers": d.Printers})
+		type entry struct {
+			config.DevicePrinter
+			Duplex deviceDuplexSummary `json:"duplex"`
+		}
+		summaries := deviceDuplexSummaries(d.Printers)
+		printers := make([]entry, 0, len(d.Printers))
+		for _, p := range d.Printers {
+			printers = append(printers, entry{p, summaries[p.ID]})
+		}
+		c.JSON(http.StatusOK, gin.H{"default_printer_id": d.Printers[0].ID, "printers": printers})
 	})
 	printers := g.Group("/printers/:id", devicePrinterAccess(d.Printers))
 	registerDevicePrinterRoutes(printers)
+	registerDeviceDuplexRoutes(printers, d)
 }
 
 func devicePrinterAccess(printers []config.DevicePrinter) gin.HandlerFunc {

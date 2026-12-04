@@ -17,9 +17,14 @@ import (
 // pendingJobTracker 跟踪所有 pending 的任务
 type pendingJobTracker struct {
 	mu    sync.RWMutex
-	jobs  map[string]*trackedJob
+	jobs  map[trackedJobKey]*trackedJob
 	store *bitableJobStore
 	cfg   *config.Config
+}
+
+type trackedJobKey struct {
+	PrinterID string
+	JobID     string
 }
 
 type trackedJob struct {
@@ -42,7 +47,7 @@ func InitJobStatusPoller(cfg *config.Config) *pendingJobTracker {
 func initJobStatusPoller(cfg *config.Config) *pendingJobTracker {
 	once.Do(func() {
 		tracker := &pendingJobTracker{
-			jobs: make(map[string]*trackedJob),
+			jobs: make(map[trackedJobKey]*trackedJob),
 			cfg:  cfg,
 		}
 
@@ -75,7 +80,7 @@ func (t *pendingJobTracker) AddPendingJobWithStatus(jobID, printerID, recordStat
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.jobs[jobID] = &trackedJob{
+	t.jobs[trackedJobKey{printerID, jobID}] = &trackedJob{
 		JobID:        jobID,
 		PrinterID:    printerID,
 		RecordStatus: normalizedJobStatus(recordStatus),
@@ -107,7 +112,7 @@ func (t *pendingJobTracker) restorePendingJobs() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, j := range jobs {
-		t.jobs[j.JobID] = &trackedJob{
+		t.jobs[trackedJobKey{j.PrinterID, j.JobID}] = &trackedJob{
 			JobID:        j.JobID,
 			PrinterID:    j.PrinterID,
 			RecordStatus: j.Status,
@@ -137,18 +142,19 @@ func (t *pendingJobTracker) checkPendingJobs() {
 	}
 
 	t.mu.RLock()
-	jobsCopy := make(map[string]*trackedJob)
+	jobsCopy := make(map[trackedJobKey]*trackedJob)
 	for k, v := range t.jobs {
 		jobsCopy[k] = v
 	}
 	t.mu.RUnlock()
 
-	for jobID, tracked := range jobsCopy {
+	for key, tracked := range jobsCopy {
+		jobID := key.JobID
 		// 获取任务状态
 		cupsJobID, err := strconv.Atoi(strings.TrimSpace(jobID))
 		if err != nil {
 			log.Printf("[job-poller] invalid job_id format job_id=%s err=%v", jobID, err)
-			t.removePendingJob(jobID)
+			t.removePendingJob(key)
 			continue
 		}
 
@@ -169,12 +175,12 @@ func (t *pendingJobTracker) checkPendingJobs() {
 			if isCUPSJobNotFoundError(err) {
 				if tracked.RecordStatus == "pending_manual_continue" {
 					log.Printf("[job-poller] manual duplex first pass purged from CUPS job_id=%s, stop tracking", jobID)
-					t.removePendingJob(jobID)
+					t.removePendingJob(key)
 					continue
 				}
 				log.Printf("[job-poller] job no longer exists in CUPS, marking completed job_id=%s err=%v", jobID, err)
 				if t.updateBitableJobStatus(tracked.PrinterID, jobID, "completed") {
-					t.removePendingJob(jobID)
+					t.removePendingJob(key)
 				}
 				continue
 			}
@@ -194,7 +200,7 @@ func (t *pendingJobTracker) checkPendingJobs() {
 		case "completed", "cancelled", "aborted":
 			if tracked.RecordStatus == "pending_manual_continue" && job.Status == "completed" {
 				log.Printf("[job-poller] manual duplex first pass completed job_id=%s, keep record waiting for continue", jobID)
-				t.removePendingJob(jobID)
+				t.removePendingJob(key)
 				continue
 			}
 
@@ -202,7 +208,7 @@ func (t *pendingJobTracker) checkPendingJobs() {
 			if !t.updateBitableJobStatus(tracked.PrinterID, jobID, job.Status) {
 				continue
 			}
-			t.removePendingJob(jobID)
+			t.removePendingJob(key)
 		}
 	}
 }
@@ -236,7 +242,7 @@ func (t *pendingJobTracker) updateBitableJobStatus(printerID, jobID, status stri
 }
 
 // removePendingJob 移除对 pending 任务的跟踪
-func (t *pendingJobTracker) removePendingJob(jobID string) {
+func (t *pendingJobTracker) removePendingJob(key trackedJobKey) {
 	if t == nil {
 		return
 	}
@@ -244,14 +250,14 @@ func (t *pendingJobTracker) removePendingJob(jobID string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if _, exists := t.jobs[jobID]; exists {
-		delete(t.jobs, jobID)
-		log.Printf("[job-poller] stopped tracking job_id=%s", jobID)
+	if _, exists := t.jobs[key]; exists {
+		delete(t.jobs, key)
+		log.Printf("[job-poller] stopped tracking job_id=%s printer=%s", key.JobID, key.PrinterID)
 	}
 }
 
-func (t *pendingJobTracker) RemovePendingJob(jobID string) {
-	t.removePendingJob(jobID)
+func (t *pendingJobTracker) RemovePendingJob(printerID, jobID string) {
+	t.removePendingJob(trackedJobKey{printerID, jobID})
 }
 
 // GetPendingJobCount 获取正在跟踪的 pending 任务数

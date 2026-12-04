@@ -11,6 +11,7 @@ services:
     # Add these because my environment sucks. Just hacky stuff
     environment:
       GOPRINT_MANUAL_DUPLEX_STATE_DIR: /var/lib/goprint/manual-duplex
+      GOPRINT_DEVICE_STATE_DIR: /var/lib/goprint/device-api
       HTTP_PROXY: ""
       HTTPS_PROXY: ""
       http_proxy: ""

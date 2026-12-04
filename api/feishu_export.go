@@ -687,23 +687,9 @@ func SubmitFeishuPrintJob(c *gin.Context) {
 		}
 
 		releasePreparation()
-		initialJobID, err := submitToPrinter(c.Request.Context(), cupsClient, printerName, firstPassToSubmit, cups.PrintOptions{Copies: 1})
+		initialJobID, token, expiresAt, err := submitManualDuplex(c.Request.Context(), cupsClient, printerName, printerID, firstPassToSubmit, secondPassToStore, docFilename, "", printPageCount*copies)
 		if err != nil {
-			c.JSON(http.StatusServiceUnavailable, gin.H{
-				"error":      "failed to submit first pass for manual duplex",
-				"printer_id": printerID,
-				"details":    err.Error(),
-			})
-			return
-		}
-
-		token, expiresAt, err := saveManualDuplexPending(initialJobID, printerID, secondPassToStore, 1, "", printPageCount*copies)
-		if err != nil {
-			_ = os.Remove(secondPassToStore)
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"error":   "failed to create manual duplex hook",
-				"details": err.Error(),
-			})
+			respondManualDuplexSubmitError(c, printerID, err)
 			return
 		}
 
@@ -778,7 +764,7 @@ func SubmitFeishuPrintJob(c *gin.Context) {
 		defer os.Remove(finalPrintPath)
 	}
 
-	printOpts := cups.PrintOptions{Copies: 1, Collate: collate}
+	printOpts := cups.PrintOptions{Copies: 1, Collate: collate, Title: printJobTitle(docFilename)}
 	if duplexMode == "auto" {
 		autoSides, sideErr := chooseAutoDuplexSides(finalPrintPath)
 		if sideErr != nil {

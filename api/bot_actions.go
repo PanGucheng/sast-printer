@@ -793,17 +793,16 @@ func handleBotPrint(cfg *config.Config, values map[string]interface{}, openID st
 		defer cleanupDup()
 
 		releasePreparation()
-		jobID, err := submitToPrinter(printCtx, cupsClient, printerName, firstPassPath, cups.PrintOptions{Copies: 1})
+		jobID, token, expiresAt, err := submitManualDuplex(printCtx, cupsClient, printerName, printerID, firstPassPath, secondPassPath, session.Filename, openID, printPageCount*copies)
 		if err != nil {
 			log.Printf("[bot] submit first pass: %v", err)
-			_ = sendSessionText(context.Background(), cfg, session, "手动双面提交失败")
-			return
-		}
-
-		token, expiresAt, err := saveManualDuplexPending(jobID, printerID, secondPassPath, 1, openID, printPageCount*copies)
-		if err != nil {
-			log.Printf("[bot] save duplex pending: %v", err)
-			_ = sendSessionText(context.Background(), cfg, session, "保存双面任务失败")
+			message := "手动双面提交失败"
+			if err == errDuplexBusy {
+				message = "这台打印机已有手动双面任务，请稍后重试"
+			} else if err == errDuplexReview {
+				message = "送印结果待核查，请联系运维"
+			}
+			_ = sendSessionText(context.Background(), cfg, session, message)
 			return
 		}
 
@@ -847,7 +846,7 @@ func handleBotPrint(cfg *config.Config, values map[string]interface{}, openID st
 		}
 	}
 
-	printOpts := cups.PrintOptions{Copies: 1, Collate: true}
+	printOpts := cups.PrintOptions{Copies: 1, Collate: true, Title: printJobTitle(session.Filename)}
 	if duplexMode == "auto" {
 		sides, sideErr := chooseAutoDuplexSides(printPath)
 		if sideErr != nil {
@@ -953,15 +952,12 @@ func handleBotDuplexContinue(cfg *config.Config, values map[string]interface{}, 
 
 	submitCtx, cancel := context.WithDeadline(context.Background(), pending.ExpiresAt)
 	defer cancel()
-	jobID, err := submitToPrinter(submitCtx, cupsClient, printerName, pending.RemainingFilePath, cups.PrintOptions{Copies: 1})
+	jobID, err := submitManualDuplexSecond(submitCtx, token, pending, cupsClient, printerName)
 	if err != nil {
 		log.Printf("[bot] duplex continue submit failed: %v", err)
 		releaseManualDuplexPending(token)
 		return
 	}
-
-	_ = os.Remove(pending.RemainingFilePath)
-	deleteManualDuplexPending(token)
 
 	if err := updateBotManualDuplexContinued(cfg, pending.PrinterID, pending.JobID, jobID); err != nil {
 		log.Printf("[bot] bitable manual duplex continue update failed initial_job_id=%s continued_job_id=%s err=%v", pending.JobID, jobID, err)
@@ -974,7 +970,7 @@ func handleBotDuplexContinue(cfg *config.Config, values map[string]interface{}, 
 
 func handleBotDuplexCancel(cfg *config.Config, values map[string]interface{}, openID string) {
 	token := cardStr(values, "token")
-	pending, ok := claimManualDuplexPending(token)
+	pending, ok := claimManualDuplexAction(token, true)
 	if !ok {
 		return
 	}
@@ -984,16 +980,19 @@ func handleBotDuplexCancel(cfg *config.Config, values map[string]interface{}, op
 			token, maskSensitive(pending.OpenID), maskSensitive(openID))
 		return
 	}
+	if err := cancelManualDuplexClaim(token, pending); err != nil {
+		releaseManualDuplexPending(token)
+		log.Printf("[bot] persist duplex cancellation: %v", err)
+		return
+	}
 	if pending.JobID != "" {
 		if err := updateBotJobStatus(cfg, pending.PrinterID, pending.JobID, "cancelled"); err != nil {
 			log.Printf("[bot] bitable manual duplex cancel update failed job_id=%s err=%v", pending.JobID, err)
 		}
 		if tracker := initJobStatusPoller(cfg); tracker != nil {
-			tracker.RemovePendingJob(pending.JobID)
+			tracker.RemovePendingJob(pending.PrinterID, pending.JobID)
 		}
 	}
-	_ = os.Remove(pending.RemainingFilePath)
-	deleteManualDuplexPending(token)
 	log.Printf("[bot] manual duplex cancelled: token=%s", token)
 }
 
