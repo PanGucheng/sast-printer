@@ -37,6 +37,8 @@ func registerDeviceRoutes(router *gin.Engine, cfg *config.Config) {
 	g.GET("/printers", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"default_printer_id": d.Printers[0].ID, "printers": d.Printers})
 	})
+	printers := g.Group("/printers/:id", devicePrinterAccess(d.Printers))
+	registerDevicePrinterRoutes(printers)
 }
 
 func devicePrinterAccess(printers []config.DevicePrinter) gin.HandlerFunc {
