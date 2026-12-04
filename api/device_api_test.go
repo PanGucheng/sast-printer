@@ -175,13 +175,26 @@ func TestDeviceDuplexIsolationAndReplay(t *testing.T) {
 	var mu sync.Mutex
 	prints := make(map[string]int)
 	firstStates := map[string]int{"a": 5, "b": 9}
+	firstAReachedCUPS := make(chan struct{})
+	releaseFirstA := make(chan struct{})
+	var unblock sync.Once
+	rejectNextA := false
 	server := testDeviceIPP(t, func(req *ipp.Request, path string, response *ipp.Response) bool {
-		mu.Lock()
-		defer mu.Unlock()
 		switch req.Operation {
 		case ipp.OperationPrintJob:
+			mu.Lock()
 			prints[path]++
-			jobID := 100 + prints[path]
+			count := prints[path]
+			rejected := path == "/printers/a" && rejectNextA
+			mu.Unlock()
+			if path == "/printers/a" && count == 1 {
+				close(firstAReachedCUPS)
+				<-releaseFirstA
+			}
+			if rejected {
+				return false
+			}
+			jobID := 100 + count
 			if path == "/printers/b" {
 				jobID += 100
 			}
@@ -191,8 +204,11 @@ func TestDeviceDuplexIsolationAndReplay(t *testing.T) {
 			if strings.Contains(path, "/20") {
 				target = "b"
 			}
+			mu.Lock()
+			state := firstStates[target]
+			mu.Unlock()
 			response.JobAttributes = []ipp.Attributes{{
-				ipp.AttributeJobState:      {{Tag: ipp.TagEnum, Value: firstStates[target]}},
+				ipp.AttributeJobState:      {{Tag: ipp.TagEnum, Value: state}},
 				ipp.AttributeJobPrinterURI: {{Tag: ipp.TagUri, Value: "ipp://localhost/printers/" + target}},
 			}}
 		default:
@@ -200,6 +216,7 @@ func TestDeviceDuplexIsolationAndReplay(t *testing.T) {
 		}
 		return true
 	})
+	defer unblock.Do(func() { close(releaseFirstA) })
 	cfg := deviceTestConfig(t, server.Listener.Addr().String())
 	dir := t.TempDir()
 	first := filepath.Join(dir, "first.pdf")
@@ -222,17 +239,43 @@ func TestDeviceDuplexIsolationAndReplay(t *testing.T) {
 		_, token, _, err := submitManualDuplex(context.Background(), client, name, id, first, second, "原稿.pdf", "", 2)
 		return token, err
 	}
-	a, err := submit("A")
-	if err != nil {
-		t.Fatal(err)
+	type submission struct {
+		token string
+		err   error
+	}
+	runSubmit := func(id string) <-chan submission {
+		result := make(chan submission, 1)
+		go func() {
+			token, err := submit(id)
+			result <- submission{token, err}
+		}()
+		return result
+	}
+	awaitSubmit := func(result <-chan submission) string {
+		t.Helper()
+		select {
+		case outcome := <-result:
+			if outcome.err != nil {
+				t.Fatal(outcome.err)
+			}
+			return outcome.token
+		case <-time.After(5 * time.Second):
+			t.Fatal("submission stalled")
+			return ""
+		}
+	}
+	firstA := runSubmit("A")
+	select {
+	case <-firstAReachedCUPS:
+	case <-time.After(5 * time.Second):
+		t.Fatal("printer A never reached CUPS")
 	}
 	if _, err := submit("alias"); err != errDuplexBusy {
 		t.Fatalf("same physical queue did not return busy: %v", err)
 	}
-	b, err := submit("B")
-	if err != nil {
-		t.Fatal(err)
-	}
+	b := awaitSubmit(runSubmit("B"))
+	unblock.Do(func() { close(releaseFirstA) })
+	a := awaitSubmit(firstA)
 	reconcileDeviceDuplex(context.Background())
 	router := deviceTestRouter(cfg)
 	aID, bID := (storedDuplex{Token: a}).publicID(), (storedDuplex{Token: b}).publicID()
@@ -280,9 +323,23 @@ func TestDeviceDuplexIsolationAndReplay(t *testing.T) {
 		t.Fatalf("completed cancelled job still occupying printer A: %s", got)
 	}
 	mu.Lock()
-	defer mu.Unlock()
-	if prints["/printers/a"] != 1 || prints["/printers/b"] != 2 {
-		t.Fatalf("unexpected submissions: %v", prints)
+	rejectNextA = true
+	mu.Unlock()
+	if _, err := submit("A"); err != errDuplexReview {
+		t.Fatalf("unconfirmed CUPS submission returned %v", err)
+	}
+	if _, err := submit("alias"); err != errDuplexBusy {
+		t.Fatalf("printer A was released after an unconfirmed CUPS submission: %v", err)
+	}
+	summaries = deviceDuplexSummaries(cfg.DeviceAPI.Printers)
+	if summaries["A"].State != "review" || summaries["B"].State != "none" {
+		t.Fatalf("CUPS failure on A affected B: %+v", summaries)
+	}
+	mu.Lock()
+	countA, countB := prints["/printers/a"], prints["/printers/b"]
+	mu.Unlock()
+	if countA != 2 || countB != 2 {
+		t.Fatalf("unexpected submissions: A=%d, B=%d", countA, countB)
 	}
 }
 
