@@ -23,6 +23,7 @@ func SetupRouter() *gin.Engine {
 
 	// 健康检查
 	router.GET("/health", HealthCheck)
+	registerDeviceRoutes(router, cfg)
 
 	// Use session-based auth middleware
 	authMiddleware := SessionAuthRequired()
