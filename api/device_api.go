@@ -49,6 +49,7 @@ func registerDeviceRoutes(router *gin.Engine, cfg *config.Config) {
 	printers := g.Group("/printers/:id", devicePrinterAccess(d.Printers))
 	registerDevicePrinterRoutes(printers)
 	registerDeviceDuplexRoutes(printers, d)
+	registerDeviceReportRoutes(printers, cfg)
 }
 
 func devicePrinterAccess(printers []config.DevicePrinter) gin.HandlerFunc {

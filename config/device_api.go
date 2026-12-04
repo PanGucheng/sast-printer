@@ -10,10 +10,11 @@ import (
 )
 
 type DeviceAPIConfig struct {
-	Enabled   bool            `yaml:"enabled"`
-	DeviceID  string          `yaml:"device_id"`
-	KeySHA256 string          `yaml:"key_sha256"`
-	Printers  []DevicePrinter `yaml:"printers"`
+	Enabled      bool            `yaml:"enabled"`
+	DeviceID     string          `yaml:"device_id"`
+	KeySHA256    string          `yaml:"key_sha256"`
+	Printers     []DevicePrinter `yaml:"printers"`
+	ReportChatID string          `yaml:"report_chat_id"`
 }
 
 type DevicePrinter struct {
