@@ -181,6 +181,10 @@ Bot 完整交互流程参见下方「飞书 Bot 使用说明」。
     - 优先校验 `sane_api.auth_header` / `Authorization: Bearer` 是否匹配 `sane_api.auth_token`
     - 若未配置 `sane_api.auth_token` 且 `auth.enabled: true`，则走全局飞书 Bearer 鉴权
 
+## 双打印机终端
+
+设备 API 默认关闭。终端用一把独立密钥访问两台授权打印机。接口、配置、故障恢复与双机验收步骤见 [双打印机终端接入](docs/device-api.md)。
+
 ## 飞书 Bot 使用说明
 
 飞书 Bot 支持用户在群聊（@Bot）或私聊中发送文件/云文档链接，通过消息卡片配置打印参数后提交打印。
