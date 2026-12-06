@@ -6,10 +6,15 @@ import (
 	"encoding/hex"
 	"net/http"
 
+	"strconv"
+	"time"
+
 	"goprint/config"
 
 	"github.com/gin-gonic/gin"
 )
+
+const deviceMaxQPS = 20
 
 func registerDeviceRoutes(router *gin.Engine, cfg *config.Config) {
 	if cfg == nil || !cfg.DeviceAPI.Enabled {
@@ -17,19 +22,31 @@ func registerDeviceRoutes(router *gin.Engine, cfg *config.Config) {
 	}
 	d := cfg.DeviceAPI
 	keyHash, err := hex.DecodeString(d.KeySHA256)
-	if err != nil || len(keyHash) != sha256.Size || len(d.Printers) != 2 {
+	if err != nil || len(keyHash) != sha256.Size || len(d.Printers) == 0 {
 		return
 	}
+	// Valid credentials share the configured terminal's bucket across its printer routes.
+	// Unauthenticated attempts stay subject to the same IP limit as public traffic.
+	deviceLimit := requestRateLimiter{items: map[string]*ipRateState{}}
+	ipLimit := configuredIPRateLimit()
 	g := router.Group("/api/device/v1", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		keys := c.Request.Header.Values("X-Printer-Device-Key")
-		if len(keys) != 1 || len(keys[0]) == 0 || len(keys[0]) > 256 {
-			deviceError(c, http.StatusUnauthorized, "invalid_device_key")
+		valid := false
+		if len(keys) == 1 && len(keys[0]) > 0 && len(keys[0]) <= 256 {
+			hash := sha256.Sum256([]byte(keys[0]))
+			valid = subtle.ConstantTimeCompare(hash[:], keyHash) == 1
+		}
+		if !valid {
+			if allowIPRequest(c, ipLimit) {
+				deviceError(c, http.StatusUnauthorized, "invalid_device_key")
+			}
 			return
 		}
-		hash := sha256.Sum256([]byte(keys[0]))
-		if subtle.ConstantTimeCompare(hash[:], keyHash) != 1 {
-			deviceError(c, http.StatusUnauthorized, "invalid_device_key")
+		blocked, newlyBlocked := deviceLimit.check(d.DeviceID, time.Now(), deviceMaxQPS)
+		if blocked || newlyBlocked {
+			c.Header("Retry-After", strconv.Itoa(int(ipBlockDuration.Seconds())))
+			deviceError(c, http.StatusTooManyRequests, "rate_limited")
 			return
 		}
 		c.Next()

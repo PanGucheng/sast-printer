@@ -36,15 +36,20 @@ func (cfg *Config) validateDeviceAPI() error {
 	if err != nil || len(key) != sha256.Size {
 		return fmt.Errorf("device_api.key_sha256 must be a hex SHA-256 digest")
 	}
-	if len(d.Printers) != 2 || d.Printers[0].ID == d.Printers[1].ID {
-		return fmt.Errorf("device_api.printers must contain two distinct printer IDs")
+	if len(d.Printers) == 0 {
+		return fmt.Errorf("device_api.printers must contain at least one printer")
 	}
+	ids := make(map[string]bool)
 	targets := make(map[string]bool)
 	for _, p := range d.Printers {
 		printer, exists := cfg.GetPrinterByID(p.ID)
 		if !exists || !deviceIDPattern.MatchString(p.ID) || strings.TrimSpace(p.Label) == "" || len(p.Label) > 96 {
 			return fmt.Errorf("invalid device_api printer ID or label: %q", p.ID)
 		}
+		if ids[p.ID] {
+			return fmt.Errorf("duplicate device_api printer ID %q", p.ID)
+		}
+		ids[p.ID] = true
 		u, err := url.Parse(printer.URI)
 		if err != nil {
 			return fmt.Errorf("invalid device_api printer URI for %q: %w", p.ID, err)

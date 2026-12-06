@@ -3,14 +3,17 @@ package api
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	ipp "github.com/phin1x/go-ipp"
@@ -92,7 +95,10 @@ func TestDeviceAuthorizationAndQueue(t *testing.T) {
 					ipp.AttributeJobState:           {{Tag: ipp.TagEnum, Value: 3}},
 					ipp.AttributeRequestingUserName: {{Tag: ipp.TagName, Value: "private-user"}},
 				}
-				if i == 22 {
+				if i == 1 {
+					job[ipp.AttributeJobState][0].Value = 6
+				}
+				if i == 21 || i == 22 {
 					job[ipp.AttributeJobState][0].Value = 5
 					job[ipp.AttributeJobImpressionsCompleted] = []ipp.Attribute{{Tag: ipp.TagInteger, Value: 0}}
 				}
@@ -126,15 +132,16 @@ func TestDeviceAuthorizationAndQueue(t *testing.T) {
 	requireDeviceResult(t, snapshot, 200, `"reasons":["media-jam-error"]`)
 	requireDeviceResult(t, snapshot, 200, `"next_after_id":20`)
 	requireDeviceResult(t, snapshot, 200, `"active_count":22`)
-	requireDeviceResult(t, snapshot, 200, `"current_job":{"id":22`)
+	requireDeviceResult(t, snapshot, 200, `"current_job":{"id":21`)
 	requireDeviceResult(t, snapshot, 200, `"impressions":null,"impressions_completed":0`)
 	if strings.Contains(snapshot.Body.String(), "private-user") {
 		t.Fatal("exposed job owner")
 	}
-	page := deviceRequest(router, "GET", testDevicePath+"/A/queue?after_id=20", testDeviceKey, "", "")
-	requireDeviceResult(t, page, 200, `"id":21,"title":"文件21.pdf"`)
+	page := deviceRequest(router, "GET", testDevicePath+"/A/queue?after_id=21", testDeviceKey, "", "")
+	requireDeviceResult(t, page, 200, `"id":22,"title":"文件22.pdf"`)
 	requireDeviceResult(t, page, 200, `"next_after_id":null`)
 	requireDeviceResult(t, page, 200, `"active_count":22`)
+	requireDeviceResult(t, page, 200, `"current_job":{"id":21`)
 	mu.Lock()
 	for _, uri := range requested {
 		if !strings.HasSuffix(uri, "/printers/a") {
@@ -212,4 +219,98 @@ func TestDeviceReportSurvivesNotificationFailure(t *testing.T) {
 		t.Fatalf("unexpected report replay: %d %s", again.Code, again.Body)
 	}
 	requireDeviceResult(t, deviceRequest(router, "POST", url, testDeviceKey, "same-report", `{"category":"other"}`), 409, "idempotency_key_reused")
+}
+
+func TestDeviceRateLimitIsolatedFromSharedIP(t *testing.T) {
+	cfg := deviceTestConfig(t, "127.0.0.1:1")
+	cfg.Server.RateLimitQPS = 1
+	cfg.DeviceAPI.Printers = cfg.DeviceAPI.Printers[:1]
+	router := deviceTestRouter(cfg)
+	router.Use(IPRateLimit())
+	router.GET("/web", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	request := func(addr, path, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = addr + ":1234"
+		req.Header.Set("X-Printer-Device-Key", key)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	ip := "192.0.2.10"
+	requireDeviceResult(t, request(ip, "/web", ""), 204, "")
+	requireDeviceResult(t, request(ip, testDevicePath, "bad"), 429, "too many requests")
+	for i := 0; i < deviceMaxQPS; i++ {
+		requireDeviceResult(t, request(ip, testDevicePath, testDeviceKey), 200, `"default_printer_id":"B"`)
+	}
+	limited := request("192.0.2.11", testDevicePath, testDeviceKey)
+	requireDeviceResult(t, limited, 429, "rate_limited")
+	if limited.Header().Get("Retry-After") != "10" {
+		t.Fatal("missing Retry-After")
+	}
+	requireDeviceResult(t, request("192.0.2.11", "/web", ""), 204, "")
+}
+
+func TestDeviceReportRetriesPreWriteFailure(t *testing.T) {
+	cfg := deviceTestConfig(t, "127.0.0.1:1")
+	router := deviceTestRouter(cfg)
+	reports := filepath.Join(deviceStateDir(), "reports")
+	if err := os.MkdirAll(deviceStateDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(reports, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	url := testDevicePath + "/B/reports"
+	retry := func() *httptest.ResponseRecorder {
+		return deviceRequest(router, "POST", url, testDeviceKey, "retry", `{"category":"other"}`)
+	}
+	requireDeviceResult(t, retry(), 503, "device_store_unavailable")
+	if err := os.Remove(reports); err != nil {
+		t.Fatal(err)
+	}
+	requireDeviceResult(t, retry(), 201, "not_configured")
+	requireDeviceResult(t, retry(), 201, "not_configured")
+}
+
+func TestDeviceReportRecoveryBackfillsFinalResponse(t *testing.T) {
+	cfg := deviceTestConfig(t, "127.0.0.1:1")
+	router := deviceTestRouter(cfg)
+	idem := "interrupted"
+	url := testDevicePath + "/B/reports"
+	body := `{"category":"other"}`
+	operationID := deviceDigest(cfg.DeviceAPI.DeviceID + "\x00" + idem)
+	filename := filepath.Join(deviceStateDir(), "operations", operationID+".json")
+	fingerprint := deviceDigest("POST\x00" + url + "\x00" + body)
+	if err := writeDeviceState(filename, deviceOperation{Fingerprint: fingerprint}); err != nil {
+		t.Fatal(err)
+	}
+	report := deviceReport{ID: deviceReportID(operationID), PrinterID: "B", DeviceID: cfg.DeviceAPI.DeviceID,
+		Category: "other", ObservedAt: time.Now(), Notification: "sending"}
+	if err := writeDeviceState(reportFile(report.ID), report); err != nil {
+		t.Fatal(err)
+	}
+	retry := func() *httptest.ResponseRecorder {
+		return deviceRequest(router, "POST", url, testDeviceKey, idem, body)
+	}
+	requireDeviceResult(t, retry(), 201, `"notification_status":"unknown"`)
+	var operation deviceOperation
+	if err := readDeviceState(filename, &operation); err != nil || operation.Status != 201 || !strings.Contains(string(operation.Body), `"notification_status":"unknown"`) {
+		t.Fatalf("operation not recovered: %+v %v", operation, err)
+	}
+	report.Notification = "unknown"
+	expired := time.Now().Add(-deviceOperationRetention - time.Hour)
+	if err := os.Chtimes(filename, expired, expired); err != nil {
+		t.Fatal(err)
+	}
+	sweepDeviceState(context.Background(), time.Now())
+	if _, err := os.Stat(filename); !os.IsNotExist(err) {
+		t.Fatalf("expired operation not pruned: %v", err)
+	}
+	requireDeviceResult(t, deviceRequest(router, "POST", url, testDeviceKey, idem, `{"category":"paper_out"}`), 409, "idempotency_key_reused")
+	reply := retry()
+	requireDeviceResult(t, reply, 201, report.ID)
+	var returned deviceReport
+	if err := json.Unmarshal(reply.Body.Bytes(), &returned); err != nil || !returned.ObservedAt.Equal(report.ObservedAt) {
+		t.Fatalf("recovery changed original report: %+v %v", returned, err)
+	}
 }
