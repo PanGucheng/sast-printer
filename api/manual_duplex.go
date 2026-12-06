@@ -300,7 +300,7 @@ func prepareManualDuplexFiles(sourcePath string, printerCfg config.PrinterConfig
 		return "", "", nil, fmt.Errorf("invalid duplex edge: %s", duplexEdge)
 	}
 
-	totalPages, err := pdfapi.PageCountFile(sourcePath)
+	totalPages, err := pdfapi.PageCountFile(context.Background(), sourcePath)
 	if err != nil {
 		return "", "", nil, fmt.Errorf("failed to read pdf page count: %w", err)
 	}
@@ -333,7 +333,7 @@ func prepareManualDuplexFiles(sourcePath string, printerCfg config.PrinterConfig
 			cleanup()
 			return "", "", nil, err
 		}
-		if err := pdfapi.MergeCreateFile([]string{sourcePath, blankTail}, padded, false, nil); err != nil {
+		if err := pdfapi.MergeCreateFile(context.Background(), []string{sourcePath, blankTail}, padded, false, nil); err != nil {
 			_ = os.Remove(secondPassPath)
 			cleanup()
 			return "", "", nil, fmt.Errorf("failed to append blank tail page: %w", err)
@@ -373,7 +373,7 @@ func prepareManualDuplexFiles(sourcePath string, printerCfg config.PrinterConfig
 
 	if edgeConfig.RotateSecondPass {
 		rotated := filepath.Join(workDir, "second-pass-rotated.pdf")
-		if err := pdfapi.RotateFile(secondPassPath, rotated, 180, nil, nil); err != nil {
+		if err := pdfapi.RotateFile(context.Background(), secondPassPath, rotated, 180, nil, nil); err != nil {
 			_ = os.Remove(secondPassPath)
 			cleanup()
 			return "", "", nil, fmt.Errorf("failed to rotate second pass pdf: %w", err)
@@ -501,7 +501,7 @@ func manualDuplexExtendWindowSeconds() int {
 }
 
 func countPDFPages(sourcePath string) (int, error) {
-	return pdfapi.PageCountFile(sourcePath)
+	return pdfapi.PageCountFile(context.Background(), sourcePath)
 }
 
 func validatePDFPageLimit(cfg *config.Config, pages int) error {
@@ -541,7 +541,7 @@ func applyScalePercent(sourcePath string, scalePercent int) (string, func(), err
 	_ = tmpFile.Close()
 
 	resize := &pdfmodel.Resize{Scale: float64(scalePercent) / 100.0}
-	if err := pdfapi.ResizeFile(sourcePath, outPath, nil, resize, nil); err != nil {
+	if err := pdfapi.ResizeFile(context.Background(), sourcePath, outPath, nil, resize, nil); err != nil {
 		_ = os.Remove(outPath)
 		return "", nil, fmt.Errorf("failed to scale pdf: %w", err)
 	}
@@ -550,7 +550,7 @@ func applyScalePercent(sourcePath string, scalePercent int) (string, func(), err
 }
 
 func chooseAutoDuplexSides(sourcePath string) (string, error) {
-	pageDims, err := pdfapi.PageDimsFile(sourcePath)
+	pageDims, err := pdfapi.PageDimsFile(context.Background(), sourcePath)
 	if err != nil {
 		return "", fmt.Errorf("failed to read pdf page dimensions: %w", err)
 	}
@@ -576,7 +576,7 @@ func chooseAutoDuplexSides(sourcePath string) (string, error) {
 }
 
 func prepareReversedPDF(sourcePath string) (string, error) {
-	totalPages, err := pdfapi.PageCountFile(sourcePath)
+	totalPages, err := pdfapi.PageCountFile(context.Background(), sourcePath)
 	if err != nil {
 		return "", fmt.Errorf("failed to read pdf page count: %w", err)
 	}
@@ -619,7 +619,7 @@ func buildOrderedPDF(sourcePath, outPath string, selectors []string) error {
 	}
 	defer func() { _ = os.RemoveAll(workDir) }()
 
-	pdf, err := pdfapi.ReadContextFile(sourcePath)
+	pdf, err := pdfapi.ReadContextFile(context.Background(), sourcePath)
 	if err != nil {
 		return err
 	}
@@ -644,7 +644,7 @@ func buildOrderedPDF(sourcePath, outPath string, selectors []string) error {
 		partPath, exists := extracted[selector]
 		if !exists {
 			partPath = filepath.Join(workDir, fmt.Sprintf("part-%04d.pdf", len(extracted)))
-			if err := pdfapi.TrimFile(sourcePath, partPath, []string{selector}, nil); err != nil {
+			if err := pdfapi.TrimFile(context.Background(), sourcePath, partPath, []string{selector}, nil); err != nil {
 				return err
 			}
 			extracted[selector] = partPath
@@ -652,7 +652,7 @@ func buildOrderedPDF(sourcePath, outPath string, selectors []string) error {
 		parts = append(parts, partPath)
 	}
 
-	if err := pdfapi.MergeCreateFile(parts, outPath, false, nil); err != nil {
+	if err := pdfapi.MergeCreateFile(context.Background(), parts, outPath, false, nil); err != nil {
 		return err
 	}
 	return nil
@@ -663,7 +663,7 @@ func ApplyCollateCopies(sourcePath string, copies int) (string, error) {
 		return sourcePath, nil
 	}
 
-	totalPages, err := pdfapi.PageCountFile(sourcePath)
+	totalPages, err := pdfapi.PageCountFile(context.Background(), sourcePath)
 	if err != nil {
 		return "", fmt.Errorf("failed to read pdf page count: %w", err)
 	}
@@ -710,7 +710,7 @@ func ApplyUncollatedCopies(sourcePath string, copies int) (string, error) {
 		return sourcePath, nil
 	}
 
-	totalPages, err := pdfapi.PageCountFile(sourcePath)
+	totalPages, err := pdfapi.PageCountFile(context.Background(), sourcePath)
 	if err != nil {
 		return "", fmt.Errorf("failed to read pdf page count: %w", err)
 	}
@@ -843,7 +843,7 @@ func extractPDFPages(sourcePath string, pagesStr string) (string, func(), error)
 		return sourcePath, func() {}, nil
 	}
 
-	totalPages, err := pdfapi.PageCountFile(sourcePath)
+	totalPages, err := pdfapi.PageCountFile(context.Background(), sourcePath)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to count pdf pages: %w", err)
 	}
@@ -970,7 +970,7 @@ func applyNupLayout(sourcePath string, nup int) (string, func(), error) {
 		return sourcePath, func() {}, nil
 	}
 
-	totalPages, err := pdfapi.PageCountFile(sourcePath)
+	totalPages, err := pdfapi.PageCountFile(context.Background(), sourcePath)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to count pdf pages: %w", err)
 	}

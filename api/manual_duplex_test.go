@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,7 +13,7 @@ import (
 
 	"github.com/go-pdf/fpdf"
 	pdfapi "github.com/pdfcpu/pdfcpu/pkg/api"
-	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
+	pdfmodel "github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 )
 
 func TestBuildOrderedPDFWithForm(t *testing.T) {
@@ -27,19 +29,31 @@ func TestBuildOrderedPDFWithForm(t *testing.T) {
 	t.Cleanup(func() { SetConfig(prevCfg) })
 
 	source := filepath.Join(dir, "form.pdf")
-	form, err := pdfcpu.CreateFormDemoXRef()
-	if err != nil {
+	formJSON := filepath.Join(dir, "form.json")
+	const spec = `{
+		"paper": "A4",
+		"fonts": {
+			"input": {"name": "Helvetica", "size": 12}
+		},
+		"pages": {
+			"1": {
+				"content": {
+					"textfield": [{"id": "field1", "pos": [100, 700], "width": 120, "height": 20, "value": "hello", "font": {"name": "$input", "size": 12}}]
+				}
+			}
+		}
+	}`
+	if err := os.WriteFile(formJSON, []byte(spec), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := pdfapi.CreatePDFFile(form, source, nil); err != nil {
+	if err := pdfapi.CreateFile(context.Background(), "", formJSON, source, nil); err != nil {
 		t.Fatal(err)
 	}
-
 	output := filepath.Join(dir, "print.pdf")
 	if err := buildOrderedPDF(source, output, []string{"1", "1"}); err != nil {
 		t.Fatal(err)
 	}
-	printPDF, err := pdfapi.ReadContextFile(output)
+	printPDF, err := pdfapi.ReadContextFile(context.Background(), output)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +197,7 @@ func TestBuildOrderedPDFPreservesRepeatedPageOrder(t *testing.T) {
 	if err := buildOrderedPDF(source, output, []string{"2", "1", "2", "1"}); err != nil {
 		t.Fatal(err)
 	}
-	dims, err := pdfapi.PageDimsFile(output)
+	dims, err := pdfapi.PageDimsFile(context.Background(), output)
 	if err != nil || len(dims) != len(want) {
 		t.Fatalf("pages=%v, err=%v", dims, err)
 	}
@@ -191,5 +205,53 @@ func TestBuildOrderedPDFPreservesRepeatedPageOrder(t *testing.T) {
 		if dims[i].Width != width {
 			t.Fatalf("page %d width=%.0f want=%.0f", i+1, dims[i].Width, width)
 		}
+	}
+}
+
+func TestCountPDFPagesAcceptsAES128BitLengthInCryptFilter(t *testing.T) {
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "plain.pdf")
+	pdf := fpdf.New("P", "pt", "A4", "")
+	pdf.AddPage()
+	pdf.AddPage()
+	if err := pdf.OutputFileAndClose(plain); err != nil {
+		t.Fatal(err)
+	}
+
+	encrypted := filepath.Join(dir, "encrypted.pdf")
+	encConf := pdfmodel.NewAESConfiguration("", "owner-secret", 128)
+	if err := pdfapi.EncryptFile(context.Background(), plain, encrypted, encConf); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rewrite /CF/StdCF /Length from 16 (bytes) to 128 (bits), matching legacy producers such as iText 2.1.5.
+	data, err := os.ReadFile(encrypted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := bytes.Index(data, []byte("/AESV2"))
+	if idx < 0 {
+		t.Fatal("encrypted fixture did not contain /AESV2")
+	}
+	rel := bytes.Index(data[idx:], []byte("/Length 16"))
+	if rel < 0 {
+		t.Fatalf("could not locate /Length 16 after /AESV2 in fixture")
+	}
+	pos := idx + rel
+	// Replace "/Length 16" with "/Length 128" (keep byte offsets intact by trimming one trailing whitespace if present, or use xref-tolerant reader).
+	replaced := append([]byte{}, data[:pos]...)
+	replaced = append(replaced, []byte("/Length 128")...)
+	replaced = append(replaced, data[pos+len("/Length 16"):]...)
+	legacy := filepath.Join(dir, "legacy-aes128.pdf")
+	if err := os.WriteFile(legacy, replaced, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pages, err := countPDFPages(legacy)
+	if err != nil {
+		t.Fatalf("countPDFPages(legacy AESV2 Length=128) failed: %v", err)
+	}
+	if pages != 2 {
+		t.Fatalf("countPDFPages = %d, want 2", pages)
 	}
 }
