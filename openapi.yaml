@@ -44,7 +44,7 @@ paths:
     get:
       tags: [终端]
       operationId: listDevicePrinters
-      summary: 按配置顺序列出两台授权打印机与待翻面摘要
+      summary: 按配置顺序列出授权打印机与待翻面摘要
       security: [{PrinterDeviceKey: []}]
       responses:
         '200':
@@ -58,8 +58,7 @@ paths:
                   default_printer_id: {type: string}
                   printers:
                     type: array
-                    minItems: 2
-                    maxItems: 2
+                    minItems: 1
                     items:
                       type: object
                       required: [id, label, duplex]
@@ -69,6 +68,7 @@ paths:
                         duplex: {$ref: '#/components/schemas/DeviceDuplex'}
         '401': {$ref: '#/components/responses/DeviceError'}
         '404': {$ref: '#/components/responses/DeviceError'}
+        '429': {$ref: '#/components/responses/DeviceRateLimited'}
 
   /api/device/v1/printers/{id}/snapshot:
     parameters:
@@ -95,6 +95,7 @@ paths:
         '401': {$ref: '#/components/responses/DeviceError'}
         '403': {$ref: '#/components/responses/DeviceError'}
         '404': {$ref: '#/components/responses/DeviceError'}
+        '429': {$ref: '#/components/responses/DeviceRateLimited'}
 
   /api/device/v1/printers/{id}/queue:
     parameters:
@@ -114,6 +115,7 @@ paths:
         '401': {$ref: '#/components/responses/DeviceError'}
         '403': {$ref: '#/components/responses/DeviceError'}
         '404': {$ref: '#/components/responses/DeviceError'}
+        '429': {$ref: '#/components/responses/DeviceRateLimited'}
         '503': {$ref: '#/components/responses/DeviceQueue'}
 
   /api/device/v1/printers/{id}/duplex/{job_id}/actions/{action}:
@@ -142,6 +144,7 @@ paths:
         '401': {$ref: '#/components/responses/DeviceError'}
         '403': {$ref: '#/components/responses/DeviceError'}
         '404': {$ref: '#/components/responses/DeviceError'}
+        '429': {$ref: '#/components/responses/DeviceRateLimited'}
         '409': {$ref: '#/components/responses/DeviceError'}
         '503': {$ref: '#/components/responses/DeviceError'}
 
@@ -160,6 +163,7 @@ paths:
         '401': {$ref: '#/components/responses/DeviceError'}
         '403': {$ref: '#/components/responses/DeviceError'}
         '404': {$ref: '#/components/responses/DeviceError'}
+        '429': {$ref: '#/components/responses/DeviceRateLimited'}
         '503': {$ref: '#/components/responses/DeviceError'}
 
   /api/device/v1/printers/{id}/jobs/{job_id}/actions/cancel:
@@ -181,6 +185,7 @@ paths:
         '401': {$ref: '#/components/responses/DeviceError'}
         '403': {$ref: '#/components/responses/DeviceError'}
         '404': {$ref: '#/components/responses/DeviceError'}
+        '429': {$ref: '#/components/responses/DeviceRateLimited'}
         '409': {$ref: '#/components/responses/DeviceError'}
         '503': {$ref: '#/components/responses/DeviceError'}
 
@@ -205,7 +210,12 @@ paths:
         '401': {$ref: '#/components/responses/DeviceError'}
         '403': {$ref: '#/components/responses/DeviceError'}
         '404': {$ref: '#/components/responses/DeviceError'}
-        '409': {$ref: '#/components/responses/DeviceError'}
+        '429': {$ref: '#/components/responses/DeviceRateLimited'}
+        '409':
+          description: 幂等键已用于其他请求，或同一请求仍在处理
+          content:
+            application/json:
+              schema: {type: object, required: [error], properties: {error: {type: string}}}
         '503': {$ref: '#/components/responses/DeviceError'}
 
   /api/device/v1/printers/{id}/reports/{report_id}:
@@ -225,6 +235,7 @@ paths:
         '401': {$ref: '#/components/responses/DeviceError'}
         '403': {$ref: '#/components/responses/DeviceError'}
         '404': {$ref: '#/components/responses/DeviceError'}
+        '429': {$ref: '#/components/responses/DeviceRateLimited'}
         '503': {$ref: '#/components/responses/DeviceError'}
 
   /health:
@@ -1388,6 +1399,15 @@ components:
       content:
         application/json:
           schema: {$ref: '#/components/schemas/ErrorResponse'}
+    DeviceRateLimited:
+      description: 超过速率限制。已鉴权请求按终端限流，鉴权失败的请求按来源 IP 限流。
+      headers:
+        Retry-After:
+          schema: {type: integer, minimum: 1}
+          description: 重新请求前等待的秒数
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
     DeviceError:
       description: 返回可机器识别的错误码
       content:
@@ -1492,7 +1512,10 @@ components:
       properties:
         available: {type: boolean}
         active_count: {type: integer, minimum: 0, nullable: true}
-        current_job: {$ref: '#/components/schemas/DeviceQueueJob'}
+        current_job:
+          description: 优先选择处理中任务，其次选择处理中暂停任务。同一状态内取最小任务 ID，与分页游标无关。
+          allOf:
+            - $ref: '#/components/schemas/DeviceQueueJob'
         jobs:
           type: array
           maxItems: 20

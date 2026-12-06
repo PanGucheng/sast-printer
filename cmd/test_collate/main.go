@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"goprint/api"
 	"os"
@@ -15,7 +16,7 @@ func testCopiesPreview() {
 	fmt.Printf("Testing reverse + no-collate preview...\n")
 	fmt.Printf("Source: %s, Copies: %d\n", sourceFile, copies)
 
-	pageCount, err := pdfapi.PageCountFile(sourceFile)
+	pageCount, err := pdfapi.PageCountFile(context.Background(), sourceFile)
 	if err != nil {
 		fmt.Printf("Error reading source page count: %v\n", err)
 		return
@@ -46,7 +47,7 @@ func testCopiesPreview() {
 
 	fmt.Printf("Generated preview PDF: %s\n", result)
 
-	previewPageCount, err := pdfapi.PageCountFile(result)
+	previewPageCount, err := pdfapi.PageCountFile(context.Background(), result)
 	if err != nil {
 		fmt.Printf("Error reading preview page count: %v\n", err)
 		return

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -34,6 +35,8 @@ type deviceReport struct {
 	Notification string              `json:"notification_status"`
 }
 
+var activeDeviceReports = make(map[string]bool)
+
 func reportFile(id string) string {
 	return filepath.Join(deviceStateDir(), "reports", id+".json")
 }
@@ -61,21 +64,28 @@ func registerDeviceReportRoutes(g *gin.RouterGroup, cfg *config.Config) {
 		withDeviceOperation(c, deviceID, payload, func(operationID string) (int, any) {
 			return createDeviceReport(c.Request.Context(), cfg, id, operationID, input, notifyDeviceReport)
 		}, func(operationID string) (int, any) {
-			var report deviceReport
-			if err := readDeviceState(reportFile(deviceReportID(operationID)), &report); err == nil {
+			report, err := readDeviceReport(deviceReportID(operationID))
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+				return 0, nil
+			case err != nil:
+				log.Printf("[device-api] recover report: %v", err)
+				return http.StatusServiceUnavailable, gin.H{"error": "device_store_unavailable"}
+			case report.DeviceID != deviceID || report.PrinterID != id ||
+				report.Category != input.Category || report.Comment != input.Comment:
+				return http.StatusConflict, gin.H{"error": "idempotency_key_reused"}
+			default:
 				return http.StatusCreated, report
 			}
-			return http.StatusConflict, gin.H{"error": "operation_in_progress_or_unknown"}
 		})
 	})
 	g.GET("/reports/:report_id", func(c *gin.Context) {
 		id := c.Param("report_id")
-		var report deviceReport
 		if !manualDuplexTokenValid(id) {
 			deviceError(c, http.StatusNotFound, "report_not_found")
 			return
 		}
-		err := readDeviceState(reportFile(id), &report)
+		report, err := readDeviceReport(id)
 		if os.IsNotExist(err) || (err == nil && (report.DeviceID != cfg.DeviceAPI.DeviceID || report.PrinterID != c.Param("id"))) {
 			deviceError(c, http.StatusNotFound, "report_not_found")
 			return
@@ -105,9 +115,18 @@ func createDeviceReport(ctx context.Context, cfg *config.Config, printerID, oper
 		report.Notification = "sending"
 	}
 	filename := reportFile(report.ID)
-	if err := writeDeviceState(filename, report); err != nil {
+	deviceStateMu.Lock()
+	activeDeviceReports[filename] = true
+	err := writeDeviceState(filename, report)
+	deviceStateMu.Unlock()
+	defer func() {
+		deviceStateMu.Lock()
+		delete(activeDeviceReports, filename)
+		deviceStateMu.Unlock()
+	}()
+	if err != nil {
 		log.Printf("[device-api] persist report: %v", err)
-		return http.StatusServiceUnavailable, gin.H{"error": "device_store_unavailable", "printer_id": printerID}
+		return http.StatusServiceUnavailable, retryableDeviceResponse{gin.H{"error": "device_store_unavailable", "printer_id": printerID}}
 	}
 	if report.Notification != "sending" {
 		return http.StatusCreated, report
@@ -115,7 +134,10 @@ func createDeviceReport(ctx context.Context, cfg *config.Config, printerID, oper
 	sendCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer stop()
 	report.Notification = notify(sendCtx, cfg, report)
-	if err := writeDeviceState(filename, report); err != nil {
+	deviceStateMu.Lock()
+	err = writeDeviceState(filename, report)
+	deviceStateMu.Unlock()
+	if err != nil {
 		log.Printf("[device-api] persist notification outcome for report %s: %v", report.ID, err)
 		report.Notification = "unknown"
 	}
@@ -157,33 +179,21 @@ func notifyDeviceReport(ctx context.Context, cfg *config.Config, report deviceRe
 	return "sent"
 }
 
-func InitDeviceReports(cfg *config.Config) error {
-	if !cfg.DeviceAPI.Enabled {
-		return nil
+func readDeviceReport(id string) (deviceReport, error) {
+	deviceStateMu.Lock()
+	defer deviceStateMu.Unlock()
+
+	var report deviceReport
+	filename := reportFile(id)
+	if err := readDeviceState(filename, &report); err != nil {
+		return report, err
 	}
-	dir := filepath.Join(deviceStateDir(), "reports")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	if report.ID != id || report.DeviceID == "" || report.PrinterID == "" || report.ObservedAt.IsZero() {
+		return report, fmt.Errorf("invalid stored report %s", id)
 	}
-	files, err := os.ReadDir(dir)
-	if err != nil {
-		return err
+	if report.Notification == "sending" && !activeDeviceReports[filename] {
+		report.Notification = "unknown"
+		return report, writeDeviceState(filename, report)
 	}
-	for _, file := range files {
-		if file.IsDir() || !strings.HasSuffix(file.Name(), ".json") {
-			continue
-		}
-		var report deviceReport
-		name := filepath.Join(dir, file.Name())
-		if err := readDeviceState(name, &report); err != nil {
-			return err
-		}
-		if report.Notification == "sending" {
-			report.Notification = "unknown"
-			if err := writeDeviceState(name, report); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return report, nil
 }

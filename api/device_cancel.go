@@ -106,6 +106,9 @@ func cancelDeviceCUPSJob(ctx context.Context, printerID string, jobID int) (int,
 	stopLookup()
 	if code != "" {
 		result["error"] = code
+		if status == http.StatusServiceUnavailable {
+			return status, retryableDeviceResponse{result}
+		}
 		return status, result
 	}
 	if job.RawState == int(ipp.JobStateCanceled) {
@@ -119,7 +122,7 @@ func cancelDeviceCUPSJob(ctx context.Context, printerID string, jobID int) (int,
 	protected, err := duplexProtectsCUPSJob(printerSubmitKey(client, name), strconv.Itoa(jobID))
 	if err != nil {
 		result["error"] = "device_store_unavailable"
-		return http.StatusServiceUnavailable, result
+		return http.StatusServiceUnavailable, retryableDeviceResponse{result}
 	}
 	if protected {
 		result["error"] = "manual_duplex_job"

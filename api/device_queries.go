@@ -121,8 +121,12 @@ func readDeviceQueue(ctx context.Context, id string, afterID int) deviceQueuePag
 			ID: id, Title: printJobTitle(job.Title), State: job.IPPState(), Reason: job.Reason,
 			Impressions: job.Impressions, ImpressionsCompleted: job.ImpressionsCompleted,
 		}
-		if (job.RawState == 5 || job.RawState == 6) && (page.CurrentJob == nil || id < page.CurrentJob.ID) {
-			page.CurrentJob = &entry
+		if job.RawState == 5 || job.RawState == 6 {
+			if page.CurrentJob == nil ||
+				(entry.State == page.CurrentJob.State && id < page.CurrentJob.ID) ||
+				(entry.State == "processing" && page.CurrentJob.State != "processing") {
+				page.CurrentJob = &entry
+			}
 		}
 		if id > afterID {
 			page.Jobs = append(page.Jobs, entry)

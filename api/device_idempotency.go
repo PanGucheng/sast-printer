@@ -18,12 +18,17 @@ import (
 )
 
 var deviceStateMu sync.Mutex
+var activeDeviceOperations = make(map[string]bool)
 var deviceRequestKey = regexp.MustCompile("^[A-Za-z0-9_.:-]{1,128}$")
+
+// A retryable result is only used before an operation can have any side effect.
+type retryableDeviceResponse struct{ body any }
 
 type deviceOperation struct {
 	Fingerprint string          `json:"fingerprint"`
 	Status      int             `json:"status,omitempty"`
 	Body        json.RawMessage `json:"body,omitempty"`
+	Retryable   bool            `json:"retryable,omitempty"`
 }
 
 func deviceStateDir() string {
@@ -69,20 +74,37 @@ func writeDeviceState(filename string, state any) error {
 	return os.Rename(f.Name(), filename)
 }
 
-func beginDeviceOperation(filename, fingerprint string) (deviceOperation, bool, error) {
+func beginDeviceOperation(filename, fingerprint string, hasRecovery bool) (deviceOperation, bool, bool, error) {
 	deviceStateMu.Lock()
 	defer deviceStateMu.Unlock()
 	var record deviceOperation
 	err := readDeviceState(filename, &record)
-	if err == nil {
-		return record, false, nil
+	created := errors.Is(err, os.ErrNotExist)
+	if created {
+		record.Fingerprint = fingerprint
+		if err := writeDeviceState(filename, record); err != nil {
+			return record, false, false, err
+		}
+	} else if err != nil {
+		return record, false, false, err
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return record, false, err
+	// Earlier versions saved report pre-write failures as a terminal 503.
+	var legacy struct{ Error string }
+	legacyFailure := hasRecovery && record.Status == http.StatusServiceUnavailable &&
+		json.Unmarshal(record.Body, &legacy) == nil && legacy.Error == "device_store_unavailable"
+	canRun := created || record.Retryable || legacyFailure || (hasRecovery && record.Status == 0)
+	if activeDeviceOperations[filename] || record.Fingerprint != fingerprint || !canRun {
+		return record, created, false, nil
 	}
-	record.Fingerprint = fingerprint
-	err = writeDeviceState(filename, record)
-	return record, err == nil, err
+	if record.Retryable {
+		// Remove the retry permission before any new attempt may cause a side effect.
+		record.Retryable = false
+		if err := writeDeviceState(filename, record); err != nil {
+			return record, false, false, err
+		}
+	}
+	activeDeviceOperations[filename] = true
+	return record, created, true, nil
 }
 
 func withDeviceOperation(c *gin.Context, deviceID string, body []byte, run func(operationID string) (int, any), recoverResult func(operationID string) (int, any)) {
@@ -94,7 +116,7 @@ func withDeviceOperation(c *gin.Context, deviceID string, body []byte, run func(
 	id := deviceDigest(deviceID + "\x00" + keys[0])
 	filename := filepath.Join(deviceStateDir(), "operations", id+".json")
 	fingerprint := deviceDigest(c.Request.Method + "\x00" + c.Request.URL.EscapedPath() + "\x00" + string(body))
-	record, created, err := beginDeviceOperation(filename, fingerprint)
+	record, created, owned, err := beginDeviceOperation(filename, fingerprint, recoverResult != nil)
 	if err != nil {
 		deviceStoreError(c, err)
 		return
@@ -103,20 +125,58 @@ func withDeviceOperation(c *gin.Context, deviceID string, body []byte, run func(
 		deviceError(c, http.StatusConflict, "idempotency_key_reused")
 		return
 	}
-	if !created {
+	if !owned {
 		if record.Status == 0 {
-			if recoverResult != nil {
-				status, response := recoverResult(id)
-				c.JSON(status, response)
-				return
-			}
 			deviceError(c, http.StatusConflict, "operation_in_progress_or_unknown")
 			return
 		}
 		c.Data(record.Status, "application/json", record.Body)
 		return
 	}
-	status, response := run(id)
+	defer func() {
+		deviceStateMu.Lock()
+		delete(activeDeviceOperations, filename)
+		deviceStateMu.Unlock()
+	}()
+
+	var status int
+	var response any
+	if recoverResult != nil {
+		// Recovery can also find a retained report after its operation record expired.
+		status, response = recoverResult(id)
+		if status != 0 && status != http.StatusCreated {
+			if created && status == http.StatusConflict {
+				deviceStateMu.Lock()
+				err := os.Remove(filename)
+				deviceStateMu.Unlock()
+				if err != nil {
+					deviceStoreError(c, err)
+					return
+				}
+			}
+			c.JSON(status, response)
+			return
+		}
+	}
+	if status == 0 {
+		status, response = run(id)
+	}
+	if retry, ok := response.(retryableDeviceResponse); ok {
+		// Report recovery can prove that no write occurred even after a restart.
+		// Other callers need a durable retry marker before accepting another attempt.
+		if recoverResult == nil {
+			record.Status, record.Body, record.Retryable = 0, nil, true
+			deviceStateMu.Lock()
+			err = writeDeviceState(filename, record)
+			deviceStateMu.Unlock()
+			if err != nil {
+				deviceStoreError(c, err)
+				return
+			}
+		}
+		c.JSON(status, retry.body)
+		return
+	}
 	encoded, err := json.Marshal(response)
 	if err != nil {
 		deviceStoreError(c, err)

@@ -1,6 +1,7 @@
 package pdfutil
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -86,7 +87,7 @@ func CreateNupPDF(sourcePath string, nup int, direction string, selectedPages []
 		return "", nil, fmt.Errorf("unsupported nup: %d", nup)
 	}
 
-	pageDims, err := api.PageDimsFile(sourcePath)
+	pageDims, err := api.PageDimsFile(context.Background(), sourcePath)
 	if err != nil {
 		return "", nil, fmt.Errorf("read page dims: %w", err)
 	}
@@ -132,7 +133,7 @@ func CreateNupPDF(sourcePath string, nup int, direction string, selectedPages []
 		scale := math.Min(scaleX, scaleY)
 		pageStr := strconv.Itoa(pageNum)
 		resize := &model.Resize{Scale: scale}
-		if err := api.ResizeFile(sourcePath, scaledPath, []string{pageStr}, resize, nil); err != nil {
+		if err := api.ResizeFile(context.Background(), sourcePath, scaledPath, []string{pageStr}, resize, nil); err != nil {
 			cleanup()
 			return "", nil, fmt.Errorf("scale page %d: %w", pageNum, err)
 		}
@@ -156,7 +157,7 @@ func CreateNupPDF(sourcePath string, nup int, direction string, selectedPages []
 		PageDim: &types.Dim{Width: sheetW, Height: sheetH},
 	}
 
-	if err := api.NUpFile(scaledPaths, outPath, nil, nupConf, model.NewDefaultConfiguration()); err != nil {
+	if err := api.NUpFile(context.Background(), scaledPaths, outPath, nil, nupConf, model.NewDefaultConfiguration()); err != nil {
 		cleanup()
 		return "", nil, fmt.Errorf("nup merge: %w", err)
 	}

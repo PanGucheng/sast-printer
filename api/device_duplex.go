@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -102,7 +103,7 @@ func runDeviceDuplexAction(ctx context.Context, id, jobID, action string) (int, 
 	job, found, err := findDeviceDuplex(id, jobID)
 	if err != nil {
 		result["error"] = "device_store_unavailable"
-		return http.StatusServiceUnavailable, result
+		return http.StatusServiceUnavailable, retryableDeviceResponse{result}
 	}
 	if !found {
 		result["error"] = "duplex_job_not_found"
@@ -128,31 +129,34 @@ func runDeviceDuplexAction(ctx context.Context, id, jobID, action string) (int, 
 	if action == "cancel" {
 		if err := cancelManualDuplexClaim(job.Token, pending); err != nil {
 			result["error"] = "device_store_unavailable"
-			return http.StatusServiceUnavailable, result
+			return http.StatusServiceUnavailable, retryableDeviceResponse{result}
 		}
 		result["state"] = "cancelled"
 		go syncDeviceDuplexHistory(pending, "")
 		return http.StatusOK, result
 	}
 	printer, err := resolvePrinter(pending.PrinterID)
+	if err != nil {
+		result["error"] = "duplex_submission_unavailable"
+		return http.StatusServiceUnavailable, retryableDeviceResponse{result}
+	}
+	client, name, err := newCupsClientForPrinter(printer)
+	if err != nil {
+		result["error"] = "duplex_submission_unavailable"
+		return http.StatusServiceUnavailable, retryableDeviceResponse{result}
+	}
+	submitCtx, cancel := context.WithDeadline(ctx, pending.ExpiresAt)
+	defer cancel()
+	secondID, err := submitManualDuplexSecond(submitCtx, job.Token, pending, client, name)
 	if err == nil {
-		client, name, clientErr := newCupsClientForPrinter(printer)
-		err = clientErr
-		if err == nil {
-			submitCtx, cancel := context.WithDeadline(ctx, pending.ExpiresAt)
-			defer cancel()
-			secondID, err := submitManualDuplexSecond(submitCtx, job.Token, pending, client, name)
-			if err == nil {
-				result["state"] = string(duplexSecondQueued)
-				result["second_job_id"] = secondID
-				go syncDeviceDuplexHistory(pending, secondID)
-				return http.StatusCreated, result
-			}
-			if err == errDuplexReview {
-				result["error"] = "manual_duplex_review_required"
-				return http.StatusServiceUnavailable, result
-			}
-		}
+		result["state"] = string(duplexSecondQueued)
+		result["second_job_id"] = secondID
+		go syncDeviceDuplexHistory(pending, secondID)
+		return http.StatusCreated, result
+	}
+	if errors.Is(err, errDuplexReview) {
+		result["error"] = "manual_duplex_review_required"
+		return http.StatusServiceUnavailable, result
 	}
 	result["error"] = "duplex_submission_unavailable"
 	return http.StatusServiceUnavailable, result

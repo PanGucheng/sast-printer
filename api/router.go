@@ -13,17 +13,17 @@ import (
 func SetupRouter() *gin.Engine {
 	router := gin.New()
 	router.Use(requestLog(), gin.Recovery())
+	cfg, err := requireConfig()
+	registerDeviceRoutes(router, cfg)
 	router.Use(IPRateLimit())
 
 	// Setup session middleware
-	cfg, err := requireConfig()
 	if err == nil {
 		router.Use(SetupSessionMiddleware(cfg))
 	}
 
 	// 健康检查
 	router.GET("/health", HealthCheck)
-	registerDeviceRoutes(router, cfg)
 
 	// Use session-based auth middleware
 	authMiddleware := SessionAuthRequired()

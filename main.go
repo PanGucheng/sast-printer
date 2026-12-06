@@ -88,9 +88,7 @@ func main() {
 	if err := api.InitDeviceDuplex(rootCtx); err != nil {
 		log.Fatalf("Failed to recover manual duplex state: %v", err)
 	}
-	if err := api.InitDeviceReports(cfg); err != nil {
-		log.Fatalf("Failed to recover device reports: %v", err)
-	}
+	api.StartDeviceStateCleanup(rootCtx, cfg)
 
 	if _, err := maybeStartOfficeConverter(rootCtx, cfg); err != nil {
 		log.Fatalf("Failed to start office converter service: %v", err)

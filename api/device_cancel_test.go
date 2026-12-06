@@ -16,12 +16,16 @@ func TestDevicePhysicalCancelAuthorizationAndConfirmation(t *testing.T) {
 	var mu sync.Mutex
 	states := map[string]int{"41": 5, "42": 3, "43": 5}
 	cancelled := map[string]int{}
+	lookupUnavailable := false
 	server := testDeviceIPP(t, func(req *ipp.Request, _ string, response *ipp.Response) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		id := path.Base(fmt.Sprint(req.OperationAttributes[ipp.AttributeJobURI]))
 		switch req.Operation {
 		case ipp.OperationGetJobAttributes:
+			if lookupUnavailable {
+				return false
+			}
 			state, found := states[id]
 			if !found {
 				response.StatusCode = ipp.StatusErrorNotFound
@@ -66,6 +70,13 @@ func TestDevicePhysicalCancelAuthorizationAndConfirmation(t *testing.T) {
 	requireDeviceResult(t, request("POST", testDevicePath+"/B/jobs/41/actions/cancel", operator, "wrong-printer"), 404, "job_not_found")
 	requireDeviceResult(t, request("POST", testDevicePath+"/C/jobs/41/actions/cancel", operator, "unauthorized-printer"), 403, "printer_not_authorized")
 	requireDeviceResult(t, request("POST", cancelA, operator, ""), 400, "invalid_idempotency_key")
+	mu.Lock()
+	lookupUnavailable = true
+	mu.Unlock()
+	requireDeviceResult(t, request("POST", cancelA, operator, "cancel-a"), 503, "job_status_unavailable")
+	mu.Lock()
+	lookupUnavailable = false
+	mu.Unlock()
 	requireDeviceResult(t, request("POST", cancelA, operator, "cancel-a"), 202, "cancel_requested")
 	requireDeviceResult(t, request("POST", cancelA, operator, "cancel-a"), 202, "cancel_requested")
 	requireDeviceResult(t, request("GET", jobA, operator, ""), 200, `"state":"processing"`)
