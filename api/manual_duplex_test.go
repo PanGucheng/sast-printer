@@ -87,16 +87,16 @@ func TestClaimManualDuplexPendingPreventsConcurrentUse(t *testing.T) {
 		t.Fatalf("remaining pages after reload = %q, %v", content, err)
 	}
 
-	if _, ok := claimManualDuplexPending(token); !ok {
-		t.Fatal("first claimManualDuplexPending failed")
+	if _, err := claimManualDuplexAction(token, false); err != nil {
+		t.Fatal("first claimManualDuplexAction failed")
 	}
-	if _, ok := claimManualDuplexPending(token); ok {
-		t.Fatal("second claimManualDuplexPending succeeded while action was in progress")
+	if _, err := claimManualDuplexAction(token, false); err == nil {
+		t.Fatal("second claimManualDuplexAction succeeded while action was in progress")
 	}
 
 	releaseManualDuplexPending(token)
-	if _, ok := claimManualDuplexPending(token); !ok {
-		t.Fatal("claimManualDuplexPending failed after release")
+	if _, err := claimManualDuplexAction(token, false); err != nil {
+		t.Fatal("claimManualDuplexAction failed after release")
 	}
 }
 

@@ -119,10 +119,18 @@ func runDeviceDuplexAction(ctx context.Context, id, jobID, action string) (int, 
 		go syncManualDuplexExpireAtToBitable(pending.PrinterID, pending.JobID, pending.ExpiresAt)
 		return http.StatusOK, result
 	}
-	pending, ok := claimManualDuplexAction(job.Token, action == "cancel")
-	if !ok {
+	pending, err := claimManualDuplexAction(job.Token, action == "cancel")
+	switch {
+	case errors.Is(err, errDuplexWaiting):
+		result["error"] = "duplex_first_side_pending"
+		return http.StatusConflict, retryableDeviceResponse{result}
+	case errors.Is(err, errDuplexActionUnavailable):
 		result["error"] = "duplex_action_unavailable"
 		return http.StatusConflict, result
+	case err != nil:
+		log.Printf("[manual-duplex] claim device action: %v", err)
+		result["error"] = "device_store_unavailable"
+		return http.StatusServiceUnavailable, retryableDeviceResponse{result}
 	}
 	defer releaseManualDuplexPending(job.Token)
 
@@ -145,9 +153,9 @@ func runDeviceDuplexAction(ctx context.Context, id, jobID, action string) (int, 
 		result["error"] = "duplex_submission_unavailable"
 		return http.StatusServiceUnavailable, retryableDeviceResponse{result}
 	}
-	submitCtx, cancel := context.WithDeadline(ctx, pending.ExpiresAt)
+	submitCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), pending.ExpiresAt)
 	defer cancel()
-	secondID, err := submitManualDuplexSecond(submitCtx, job.Token, pending, client, name)
+	secondID, retryable, err := submitManualDuplexSecond(submitCtx, job.Token, pending, client, name)
 	if err == nil {
 		result["state"] = string(duplexSecondQueued)
 		result["second_job_id"] = secondID
@@ -159,6 +167,9 @@ func runDeviceDuplexAction(ctx context.Context, id, jobID, action string) (int, 
 		return http.StatusServiceUnavailable, result
 	}
 	result["error"] = "duplex_submission_unavailable"
+	if retryable {
+		return http.StatusServiceUnavailable, retryableDeviceResponse{result}
+	}
 	return http.StatusServiceUnavailable, result
 }
 

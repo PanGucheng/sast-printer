@@ -81,6 +81,11 @@ func main() {
 	if err := api.InitTempDir(); err != nil {
 		log.Printf("Warning: failed to initialize temp directory: %v", err)
 	}
+	duplexLock, err := api.LockManualDuplexStore()
+	if err != nil {
+		log.Fatalf("Failed to lock manual duplex state: %v", err)
+	}
+	defer duplexLock.Close()
 	api.InitOfficeCacheCleaner(cfg)
 	if err := api.InitManualDuplexCleaner(rootCtx); err != nil {
 		log.Fatalf("Failed to initialize manual duplex state: %v", err)

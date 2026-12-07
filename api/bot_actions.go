@@ -454,6 +454,14 @@ func buildDuplexCardActionResponse(values map[string]interface{}, openID string,
 	if pending.OpenID != "" && openID != "" && openID != pending.OpenID {
 		return cardActionToast("error", "这张打印卡片不属于你，请由发起人确认。"), false
 	}
+	if cardStr(values, "action") == "continue_duplex" {
+		switch pending.Phase {
+		case duplexWaiting:
+			return cardActionToast("warning", "第一面尚未打印完成，请等出纸后再继续。"), false
+		case duplexReview:
+			return cardActionToast("warning", "无法确认双面打印结果，请联系运维核查后再试。"), false
+		}
+	}
 	shouldProcess := !pending.ActionInProgress
 	if pending.ActionInProgress {
 		state.Disabled = true
@@ -926,8 +934,8 @@ func persistBotJobRecord(cfg *config.Config, record printJobRecord) {
 
 func handleBotDuplexContinue(cfg *config.Config, values map[string]interface{}, openID string) {
 	token := cardStr(values, "token")
-	pending, ok := claimManualDuplexPending(token)
-	if !ok {
+	pending, err := claimManualDuplexAction(token, false)
+	if err != nil {
 		log.Printf("[bot] duplex hook not found or already processing: %s", token)
 		return
 	}
@@ -952,7 +960,7 @@ func handleBotDuplexContinue(cfg *config.Config, values map[string]interface{}, 
 
 	submitCtx, cancel := context.WithDeadline(context.Background(), pending.ExpiresAt)
 	defer cancel()
-	jobID, err := submitManualDuplexSecond(submitCtx, token, pending, cupsClient, printerName)
+	jobID, _, err := submitManualDuplexSecond(submitCtx, token, pending, cupsClient, printerName)
 	if err != nil {
 		log.Printf("[bot] duplex continue submit failed: %v", err)
 		releaseManualDuplexPending(token)
@@ -970,8 +978,8 @@ func handleBotDuplexContinue(cfg *config.Config, values map[string]interface{}, 
 
 func handleBotDuplexCancel(cfg *config.Config, values map[string]interface{}, openID string) {
 	token := cardStr(values, "token")
-	pending, ok := claimManualDuplexAction(token, true)
-	if !ok {
+	pending, err := claimManualDuplexAction(token, true)
+	if err != nil {
 		return
 	}
 	if pending.OpenID != "" && openID != "" && openID != pending.OpenID {

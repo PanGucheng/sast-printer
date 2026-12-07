@@ -999,11 +999,19 @@ func PreviewConvertedDocument(c *gin.Context) {
 
 func ContinueManualDuplexPrint(c *gin.Context) {
 	token := c.Param("token")
-	pending, ok := claimManualDuplexPending(token)
-	if !ok {
+	pending, err := claimManualDuplexAction(token, false)
+	switch {
+	case errors.Is(err, errDuplexWaiting):
+		c.JSON(http.StatusConflict, gin.H{"error": "duplex_first_side_pending"})
+		return
+	case errors.Is(err, errDuplexActionUnavailable):
 		c.JSON(http.StatusNotFound, gin.H{
 			"error": "manual duplex hook not found, already used, or already processing",
 		})
+		return
+	case err != nil:
+		log.Printf("[manual-duplex] claim continue action: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "device_store_unavailable"})
 		return
 	}
 
@@ -1023,13 +1031,14 @@ func ContinueManualDuplexPrint(c *gin.Context) {
 
 	submitCtx, cancel := context.WithDeadline(c.Request.Context(), pending.ExpiresAt)
 	defer cancel()
-	jobID, err := submitManualDuplexSecond(submitCtx, token, pending, cupsClient, printerName)
+	jobID, _, err := submitManualDuplexSecond(submitCtx, token, pending, cupsClient, printerName)
 	if err != nil {
 		releaseManualDuplexPending(token)
-		c.JSON(http.StatusServiceUnavailable, gin.H{
-			"error":   "failed to submit remaining pages",
-			"details": err.Error(),
-		})
+		code := "failed to submit remaining pages"
+		if errors.Is(err, errDuplexReview) {
+			code = "manual_duplex_review_required"
+		}
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": code, "details": err.Error()})
 		return
 	}
 
@@ -1097,8 +1106,8 @@ func ExtendManualDuplexPrint(c *gin.Context) {
 
 func CancelManualDuplexPrint(c *gin.Context) {
 	token := c.Param("token")
-	pending, ok := claimManualDuplexAction(token, true)
-	if !ok {
+	pending, claimErr := claimManualDuplexAction(token, true)
+	if claimErr != nil {
 		c.JSON(http.StatusNotFound, gin.H{
 			"error": "manual duplex hook not found, already used, or already processing",
 		})

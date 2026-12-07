@@ -91,11 +91,9 @@ func TestDevicePhysicalCancelAuthorizationAndConfirmation(t *testing.T) {
 	if err := os.WriteFile(source, []byte("%PDF"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manualDuplexStore.Lock()
-	_, _, err := stageManualDuplexLocked(manualDuplexPending{
+	_, _, err := stageManualDuplex(manualDuplexPending{
 		PrinterID: "B", PhysicalKey: duplexTarget("B"), JobID: "42", Phase: duplexWaiting, Copies: 1,
-	}, source)
-	manualDuplexStore.Unlock()
+	}, source, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

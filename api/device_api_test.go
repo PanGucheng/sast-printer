@@ -295,7 +295,14 @@ func TestDeviceDuplexIsolationAndReplay(t *testing.T) {
 	aID, bID := (storedDuplex{Token: a}).publicID(), (storedDuplex{Token: b}).publicID()
 	aURL := testDevicePath + "/A/duplex/" + aID + "/actions/continue"
 	bURL := testDevicePath + "/B/duplex/" + bID + "/actions/continue"
-	requireDeviceResult(t, deviceRequest(router, "POST", aURL, testDeviceKey, "wait-a", ""), 409, "duplex_action_unavailable")
+	requireDeviceResult(t, deviceRequest(router, "POST", aURL, testDeviceKey, "wait-a", ""), 409, "duplex_first_side_pending")
+	router.POST("/manual-duplex/:token", ContinueManualDuplexPrint)
+	requireDeviceResult(t, deviceRequest(router, "POST", "/manual-duplex/"+a, "", "", ""), 409, "duplex_first_side_pending")
+	values := map[string]interface{}{"action": "continue_duplex", "token": a}
+	reply, proceed := buildDuplexCardActionResponse(values, "", duplexContinueCardState{})
+	if proceed || reply.Card != nil || reply.Toast == nil || !strings.Contains(reply.Toast.Content, "第一面尚未打印完成") {
+		t.Fatalf("Bot allowed or disabled a pending continue action: %+v", reply)
+	}
 	requireDeviceResult(t, deviceRequest(router, "POST", strings.Replace(bURL, "/B/", "/A/", 1), testDeviceKey, "wrong-printer", ""), 404, "duplex_job_not_found")
 	summaries := deviceDuplexSummaries(cfg.DeviceAPI.Printers)
 	if summaries["A"].PendingFlip || !summaries["B"].PendingFlip {
@@ -401,10 +408,8 @@ func TestDeviceDuplexRestartAndTimeout(t *testing.T) {
 		if err := os.WriteFile(source, []byte("%PDF"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		manualDuplexStore.Lock()
-		defer manualDuplexStore.Unlock()
 		item := manualDuplexPending{PrinterID: id, PhysicalKey: duplexTarget(id), Phase: phase}
-		token, _, err := stageManualDuplexLocked(item, source)
+		token, _, err := stageManualDuplex(item, source, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -443,6 +448,15 @@ func TestDeviceDuplexRestartAndTimeout(t *testing.T) {
 	}
 	if err := ResolveDeviceDuplex("B", (storedDuplex{Token: stuck}).publicID()); err == nil {
 		t.Fatal("resolved review job on wrong printer")
+	}
+	lock, err := LockManualDuplexStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = ResolveDeviceDuplex("A", (storedDuplex{Token: stuck}).publicID())
+	_ = lock.Close()
+	if err == nil || !strings.Contains(err.Error(), "cannot lock manual duplex state directory") {
+		t.Fatalf("offline resolver opened in-use state: %v", err)
 	}
 	if err := ResolveDeviceDuplex("A", (storedDuplex{Token: stuck}).publicID()); err != nil {
 		t.Fatal(err)

@@ -112,24 +112,30 @@ func listDuplexLocked() ([]storedDuplex, error) {
 	return jobs, nil
 }
 
+func checkDuplexReservationLocked(key string, managed bool) error {
+	jobs, err := listDuplexLocked()
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		if job.PhysicalKey == key || (managed && job.Phase == "" && duplexTarget(job.PrinterID) == key && (time.Now().Before(job.ExpiresAt) || job.ActionInProgress)) {
+			return errDuplexBusy
+		}
+	}
+	return nil
+}
+
 func submitManualDuplex(ctx context.Context, client *cups.CupsClient, printerName, printerID, first, second, title, openID string, pages int) (string, string, time.Time, error) {
 	key := printerSubmitKey(client, printerName)
 	managed := deviceManagesTarget(key)
 	manualDuplexStore.Lock()
-	jobs, err := listDuplexLocked()
+	err := checkDuplexReservationLocked(key, managed)
+	manualDuplexStore.Unlock()
 	if err != nil {
-		manualDuplexStore.Unlock()
 		return "", "", time.Time{}, err
-	}
-	for _, job := range jobs {
-		if job.PhysicalKey == key || (managed && job.Phase == "" && duplexTarget(job.PrinterID) == key && (time.Now().Before(job.ExpiresAt) || job.ActionInProgress)) {
-			manualDuplexStore.Unlock()
-			return "", "", time.Time{}, errDuplexBusy
-		}
 	}
 	opts := cups.PrintOptions{Copies: 1, Title: printJobTitle(title)}
 	if !managed {
-		manualDuplexStore.Unlock()
 		id, err := submitToPrinter(ctx, client, printerName, first, opts)
 		if err != nil {
 			return "", "", time.Time{}, err
@@ -138,8 +144,9 @@ func submitManualDuplex(ctx context.Context, client *cups.CupsClient, printerNam
 		return id, token, expires, err
 	}
 	item := manualDuplexPending{PrinterID: printerID, PhysicalKey: key, Phase: duplexSendingFirst, Title: opts.Title, OpenID: openID, Copies: 1, PageCount: pages}
-	token, expires, err := stageManualDuplexLocked(item, second)
-	manualDuplexStore.Unlock()
+	token, expires, err := stageManualDuplex(item, second, func() error {
+		return checkDuplexReservationLocked(key, true)
+	})
 	if err != nil {
 		return "", "", time.Time{}, err
 	}
@@ -183,28 +190,30 @@ func updateDuplexSubmission(token string, phase duplexPhase, id string) error {
 	}
 	job.Phase = phase
 	job.PhaseSince = time.Now()
+	job.CUPSMissingSince = time.Time{}
 	job.ActionInProgress = phase == duplexReady
 	return writeManualDuplexPending(dir, job)
 }
 
-func submitManualDuplexSecond(ctx context.Context, token string, job manualDuplexPending, client *cups.CupsClient, name string) (string, error) {
+// The retry flag indicates that the caller can try again without repeating a CUPS submission.
+func submitManualDuplexSecond(ctx context.Context, token string, job manualDuplexPending, client *cups.CupsClient, name string) (string, bool, error) {
 	opts := cups.PrintOptions{Copies: job.Copies, Title: job.Title}
 	if job.Phase == "" {
 		id, err := submitToPrinter(ctx, client, name, job.RemainingFilePath, opts)
 		if err == nil {
 			deleteManualDuplexPending(token)
 		}
-		return id, err
+		return id, false, err
 	}
 	if job.PhysicalKey != printerSubmitKey(client, name) {
 		if err := updateDuplexSubmission(token, duplexReview, ""); err != nil {
 			log.Printf("[manual-duplex] persist changed CUPS target: %v", err)
 		}
-		return "", errDuplexReview
+		return "", false, errDuplexReview
 	}
 	// The claim was persisted before this transition. Only its owner may submit.
 	if err := updateDuplexSubmission(token, duplexSendingSecond, ""); err != nil {
-		return "", err
+		return "", true, err
 	}
 	id, attempted, submitErr := submitToPrinterDetailed(ctx, client, name, job.RemainingFilePath, opts)
 	next := duplexSecondQueued
@@ -215,12 +224,12 @@ func submitManualDuplexSecond(ctx context.Context, token string, job manualDuple
 	}
 	if err := updateDuplexSubmission(token, next, id); err != nil {
 		log.Printf("[manual-duplex] persist second submission result: %v", err)
-		return "", errDuplexReview
+		return "", false, errDuplexReview
 	}
 	if next == duplexReview {
-		return "", errDuplexReview
+		return "", false, errDuplexReview
 	}
-	return id, submitErr
+	return id, next == duplexReady, submitErr
 }
 
 func cancelManualDuplexClaim(token string, pending manualDuplexPending) error {
@@ -230,6 +239,7 @@ func cancelManualDuplexClaim(token string, pending manualDuplexPending) error {
 	if pending.Phase == duplexWaiting {
 		pending.Phase = duplexCancelled
 		pending.PhaseSince = time.Now()
+		pending.CUPSMissingSince = time.Time{}
 		pending.ActionInProgress = false
 		if err := writeManualDuplexPending(dir, pending); err != nil {
 			return err
@@ -252,8 +262,12 @@ func closeDuplexDirectory(dir string) error {
 }
 
 // ResolveDeviceDuplex releases a review job after an operator checks CUPS and the output tray.
-// The server must be stopped while this command has exclusive access to its state volume.
 func ResolveDeviceDuplex(printerID, jobID string) error {
+	lock, err := LockManualDuplexStore()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	job, found, err := findDeviceDuplex(printerID, jobID)
 	if err != nil {
 		return err
@@ -323,59 +337,83 @@ func reconcileDeviceDuplex(ctx context.Context) {
 	}
 }
 
+type duplexJobStatus uint8
+
+const (
+	duplexJobUnavailable duplexJobStatus = iota
+	duplexJobMissing
+	duplexJobUncertain
+	duplexJobActive
+	duplexJobCompleted
+	duplexJobAborted
+)
+
+const duplexMissingGrace = 2 * time.Minute
+
 func reconcileDuplexJob(ctx context.Context, job storedDuplex) {
 	if job.ActionInProgress {
 		return
 	}
-	var next duplexPhase
+	now := time.Now()
+	next := job.Phase
+	var missingSince time.Time
 	switch job.Phase {
 	case duplexReady:
-		if time.Now().Before(job.ExpiresAt) {
+		if now.Before(job.ExpiresAt) {
 			return
 		}
+		next = ""
 	case duplexWaiting, duplexCancelled, duplexSecondQueued:
-		var status string
+		id := job.JobID
 		if job.Phase == duplexSecondQueued {
-			status = duplexCUPSStatus(ctx, job, job.SecondJobID)
-		} else {
-			status = duplexCUPSStatus(ctx, job, job.JobID)
+			id = job.SecondJobID
 		}
-		switch status {
-		case "completed":
-			if job.Phase == duplexWaiting && time.Now().Before(job.ExpiresAt) {
+		switch duplexCUPSStatus(ctx, job, id) {
+		case duplexJobCompleted:
+			next = ""
+			if job.Phase == duplexWaiting && now.Before(job.ExpiresAt) {
 				next = duplexReady
 			}
-		case "aborted", "cancelled":
+		case duplexJobAborted:
+			next = ""
 			if job.Phase == duplexSecondQueued {
 				next = duplexReview
 			}
-		case "unknown":
-			if time.Since(job.PhaseSince) < 2*time.Minute {
-				return
+		case duplexJobMissing:
+			missingSince = job.CUPSMissingSince
+			if missingSince.IsZero() {
+				missingSince = now
 			}
-			next = duplexReview
-		case "active":
-			if job.Phase == duplexSecondQueued || time.Now().Before(job.ExpiresAt) {
-				return
+			if now.Sub(missingSince) >= duplexMissingGrace {
+				next = duplexReview
 			}
+		case duplexJobUncertain:
 			next = duplexReview
-		default:
-			return
+		case duplexJobActive, duplexJobUnavailable:
+			// An expired flip window or intermittent lookup cannot establish that printing stopped.
 		}
 	default:
+		return
+	}
+	if next == job.Phase && missingSince.Equal(job.CUPSMissingSince) {
 		return
 	}
 	manualDuplexStore.Lock()
 	defer manualDuplexStore.Unlock()
 	current, err := readManualDuplexPending(job.dir())
-	if err != nil || current.ActionInProgress || current.Phase != job.Phase || !current.ExpiresAt.Equal(job.ExpiresAt) || !current.PhaseSince.Equal(job.PhaseSince) {
+	if err != nil || current.ActionInProgress || current.Phase != job.Phase ||
+		!current.ExpiresAt.Equal(job.ExpiresAt) || !current.PhaseSince.Equal(job.PhaseSince) ||
+		!current.CUPSMissingSince.Equal(job.CUPSMissingSince) {
 		return
 	}
 	if next == "" {
 		err = closeDuplexDirectory(job.dir())
 	} else {
-		current.Phase = next
-		current.PhaseSince = time.Now()
+		if next != current.Phase {
+			current.Phase = next
+			current.PhaseSince = now
+		}
+		current.CUPSMissingSince = missingSince
 		err = writeManualDuplexPending(job.dir(), current)
 	}
 	if err != nil {
@@ -383,38 +421,44 @@ func reconcileDuplexJob(ctx context.Context, job storedDuplex) {
 	}
 }
 
-func duplexCUPSStatus(ctx context.Context, job storedDuplex, id string) string {
+func duplexCUPSStatus(ctx context.Context, job storedDuplex, id string) duplexJobStatus {
 	if !validCUPSJobID(id) {
-		return "unknown"
+		return duplexJobUncertain
 	}
 	printer, err := resolvePrinter(job.PrinterID)
 	if err != nil {
-		return "unknown"
+		return duplexJobUnavailable
 	}
 	client, name, err := newCupsClientForPrinter(printer)
-	if err != nil || printerSubmitKey(client, name) != job.PhysicalKey {
-		return "unknown"
+	if err != nil {
+		return duplexJobUnavailable
+	}
+	if printerSubmitKey(client, name) != job.PhysicalKey {
+		return duplexJobUncertain
 	}
 	number, _ := strconv.Atoi(id)
 	ctx, cancel := context.WithTimeout(ctx, deviceReadTimeout)
 	defer cancel()
 	status, err := client.GetPrintJobDetailsContext(ctx, number)
-	if err != nil || !strings.EqualFold(status.PrinterID, name) {
-		return "unknown"
+	switch {
+	case isCUPSJobNotFoundError(err):
+		return duplexJobMissing
+	case err != nil:
+		return duplexJobUnavailable
+	case !strings.EqualFold(status.PrinterID, name):
+		return duplexJobUncertain
 	}
 	switch status.RawState {
 	case int(ipp.JobStateCompleted):
 		if strings.Contains(status.Reason, "job-completed-with-errors") {
-			return "aborted"
+			return duplexJobAborted
 		}
-		return "completed"
-	case int(ipp.JobStateCanceled):
-		return "cancelled"
-	case int(ipp.JobStateAborted):
-		return "aborted"
+		return duplexJobCompleted
+	case int(ipp.JobStateCanceled), int(ipp.JobStateAborted):
+		return duplexJobAborted
 	case int(ipp.JobStatePending), int(ipp.JobStateHeld), int(ipp.JobStateProcessing), int(ipp.JobStateStopped):
-		return "active"
+		return duplexJobActive
 	default:
-		return "unknown"
+		return duplexJobUnavailable
 	}
 }

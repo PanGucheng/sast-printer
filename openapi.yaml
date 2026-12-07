@@ -145,7 +145,12 @@ paths:
         '403': {$ref: '#/components/responses/DeviceError'}
         '404': {$ref: '#/components/responses/DeviceError'}
         '429': {$ref: '#/components/responses/DeviceRateLimited'}
-        '409': {$ref: '#/components/responses/DeviceError'}
+        '409':
+          description: 第一面尚未完成、任务不可操作或幂等键冲突。duplex_first_side_pending 可在第一面完成后用原键重试。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503': {$ref: '#/components/responses/DeviceError'}
 
   /api/device/v1/printers/{id}/jobs/{job_id}:
@@ -1240,6 +1245,12 @@ paths:
                   message:
                     type: string
                     example: "Remaining pages submitted successfully"
+        '409':
+          description: 第一面尚未打印完成，error 为 duplex_first_side_pending
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: 令牌不存在或已使用
           content:
@@ -1253,7 +1264,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: CUPS 服务不可用
+          description: 状态存储或 CUPS 不可用，送印结果不明确时 error 为 manual_duplex_review_required
           content:
             application/json:
               schema:
