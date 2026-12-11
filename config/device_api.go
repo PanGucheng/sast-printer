@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -11,12 +10,11 @@ import (
 )
 
 type DeviceAPIConfig struct {
-	Enabled           bool            `yaml:"enabled"`
-	DeviceID          string          `yaml:"device_id"`
-	KeySHA256         string          `yaml:"key_sha256"`
-	OperatorKeySHA256 string          `yaml:"operator_key_sha256"`
-	Printers          []DevicePrinter `yaml:"printers"`
-	ReportChatID      string          `yaml:"report_chat_id"`
+	Enabled      bool            `yaml:"enabled"`
+	DeviceID     string          `yaml:"device_id"`
+	KeySHA256    string          `yaml:"key_sha256"`
+	Printers     []DevicePrinter `yaml:"printers"`
+	ReportChatID string          `yaml:"report_chat_id"`
 }
 
 type DevicePrinter struct {
@@ -37,12 +35,6 @@ func (cfg *Config) validateDeviceAPI() error {
 	key, err := hex.DecodeString(d.KeySHA256)
 	if err != nil || len(key) != sha256.Size {
 		return fmt.Errorf("device_api.key_sha256 must be a hex SHA-256 digest")
-	}
-	if d.OperatorKeySHA256 != "" {
-		operator, err := hex.DecodeString(d.OperatorKeySHA256)
-		if err != nil || len(operator) != sha256.Size || bytes.Equal(operator, key) {
-			return fmt.Errorf("device_api.operator_key_sha256 must be a distinct hex SHA-256 digest")
-		}
 	}
 	if len(d.Printers) == 0 {
 		return fmt.Errorf("device_api.printers must contain at least one printer")

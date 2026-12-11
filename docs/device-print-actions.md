@@ -10,9 +10,9 @@
 
 ## 物理取消
 
-在 `device_api.operator_key_sha256` 配置一把独立的运维密钥摘要，部署时默认留空。调用时同时发送 `X-Printer-Device-Key` 和 `X-Printer-Operator-Key`。ESP32 应按需传递运维凭证，避免持久化在公共终端。GoPrint 的 CUPS 凭证还需有取消对应任务的权限。
+终端以现有设备密钥查询和取消授权打印机上的普通任务。操作前在屏幕上显示目标打印机和 CUPS 任务编号并确认。GoPrint 的 CUPS 凭证需有取消对应任务的权限。
 
-运维通过 `POST /printers/{id}/jobs/{job_id}/actions/cancel` 取消普通 CUPS 任务，使用空请求体。服务端先向目标 CUPS 查询任务归属。已确认取消返回 200 和 `cancelled`，CUPS 已接收但仍需确认时返回 202 和 `cancel_requested`。随后用 `GET /printers/{id}/jobs/{job_id}` 查询同一任务。请求发出后回执不明时返回 503 和 `cancel_result_unknown`，先查状态再操作。原 `DELETE /api/jobs/{id}` 仍用于删除历史记录。
+终端通过 `POST /printers/{id}/jobs/{job_id}/actions/cancel` 取消普通 CUPS 任务，使用空请求体。服务端先向目标 CUPS 查询任务归属。已确认取消返回 200 和 `cancelled`，CUPS 已接收但仍需确认时返回 202 和 `cancel_requested`。随后用 `GET /printers/{id}/jobs/{job_id}` 查询同一任务。请求发出后回执不明时返回 503 和 `cancel_result_unknown`，先查状态再操作。原 `DELETE /api/jobs/{id}` 仍用于删除历史记录。
 
 双面流程的在途任务由双面 API 管理，物理取消接口对受保护任务返回 409 和 `manual_duplex_job`。送印中或待核查时，该打印机可能暂时无法区分普通任务和刚提交的双面任务，此时先核查队列。若必须停止已经入队的双面输出，由运维检查 CUPS 和出纸后处理。第一面确认取消后释放占用，第二面取消进入待核查。
 

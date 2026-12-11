@@ -61,7 +61,10 @@ func registerDeviceRoutes(router *gin.Engine, cfg *config.Config) {
 		for _, p := range d.Printers {
 			printers = append(printers, entry{p, summaries[p.ID]})
 		}
-		c.JSON(http.StatusOK, gin.H{"default_printer_id": d.Printers[0].ID, "printers": printers})
+		c.JSON(http.StatusOK, gin.H{
+			"default_printer_id": d.Printers[0].ID, "printers": printers,
+			"capabilities": gin.H{"cancel_job": true, "reports": true, "duplex_actions": true},
+		})
 	})
 	printers := g.Group("/printers/:id", devicePrinterAccess(d.Printers))
 	registerDevicePrinterRoutes(printers)

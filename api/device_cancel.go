@@ -2,9 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -20,21 +17,7 @@ import (
 )
 
 func registerDeviceCancelRoutes(g *gin.RouterGroup, d config.DeviceAPIConfig) {
-	hash, _ := hex.DecodeString(d.OperatorKeySHA256)
-	jobs := g.Group("/jobs/:job_id", func(c *gin.Context) {
-		keys := c.Request.Header.Values("X-Printer-Operator-Key")
-		if len(hash) != sha256.Size || strings.EqualFold(d.OperatorKeySHA256, d.KeySHA256) ||
-			len(keys) != 1 || len(keys[0]) == 0 || len(keys[0]) > 256 {
-			deviceError(c, http.StatusForbidden, "operator_authorization_required")
-			return
-		}
-		key := sha256.Sum256([]byte(keys[0]))
-		if subtle.ConstantTimeCompare(key[:], hash) != 1 {
-			deviceError(c, http.StatusForbidden, "operator_authorization_required")
-			return
-		}
-		c.Next()
-	})
+	jobs := g.Group("/jobs/:job_id")
 
 	jobs.GET("", func(c *gin.Context) {
 		id, ok := parseDeviceCUPSJobID(c)

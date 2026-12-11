@@ -158,7 +158,6 @@ device_api:
   enabled: false
   device_id: "sast-terminal"
   key_sha256: ""
-  operator_key_sha256: ""
   printers:
     - id: "printer-1"
       label: "一号打印机"

@@ -53,9 +53,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [default_printer_id, printers]
+                required: [default_printer_id, printers, capabilities]
                 properties:
                   default_printer_id: {type: string}
+                  capabilities:
+                    type: object
+                    required: [cancel_job, reports, duplex_actions]
+                    properties:
+                      cancel_job: {type: boolean}
+                      reports: {type: boolean}
+                      duplex_actions: {type: boolean}
                   printers:
                     type: array
                     minItems: 1
@@ -160,8 +167,8 @@ paths:
     get:
       tags: [终端]
       operationId: getDeviceCUPSJobState
-      summary: 运维查询指定 CUPS 任务状态
-      security: [{PrinterDeviceKey: [], PrinterOperatorKey: []}]
+      summary: 查询指定 CUPS 任务状态
+      security: [{PrinterDeviceKey: []}]
       responses:
         '200': {$ref: '#/components/responses/DeviceCUPSJob'}
         '400': {$ref: '#/components/responses/DeviceError'}
@@ -178,9 +185,9 @@ paths:
     post:
       tags: [终端]
       operationId: cancelDeviceCUPSJob
-      summary: 运维取消指定打印机的普通 CUPS 任务
+      summary: 取消指定打印机的普通 CUPS 任务
       description: 空请求体。手动双面占用中的任务由双面操作接口管理。
-      security: [{PrinterDeviceKey: [], PrinterOperatorKey: []}]
+      security: [{PrinterDeviceKey: []}]
       parameters:
         - $ref: '#/components/parameters/DeviceIdempotencyKey'
       responses:
@@ -1469,10 +1476,6 @@ components:
       type: apiKey
       in: header
       name: X-Printer-Device-Key
-    PrinterOperatorKey:
-      type: apiKey
-      in: header
-      name: X-Printer-Operator-Key
     GoPrintSession:
       type: apiKey
       in: cookie

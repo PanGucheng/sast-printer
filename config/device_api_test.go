@@ -21,11 +21,6 @@ func TestDeviceConfigRequiresDistinctQueues(t *testing.T) {
 	if err := base.validateDeviceAPI(); err != nil {
 		t.Fatal(err)
 	}
-	sharedKey := base
-	sharedKey.DeviceAPI.OperatorKeySHA256 = strings.ToUpper(base.DeviceAPI.KeySHA256)
-	if err := sharedKey.validateDeviceAPI(); err == nil {
-		t.Fatal("accepted the device key as an operator key")
-	}
 	for _, count := range []int{0, 1, 3} {
 		cfg := base
 		cfg.DeviceAPI.Printers = append(append([]DevicePrinter(nil), base.DeviceAPI.Printers...), DevicePrinter{ID: "c", Label: "C"})[:count]
